@@ -977,7 +977,7 @@ pub(super) fn load_projectile_catalog(
         .iter()
         .map(|p| i16::from(p.team))
         .collect();
-    catalog.artifacts = crate::artifact_order::artifact_load_order(
+    let order = crate::artifact_order::definition_load_order(
         mesh,
         actions,
         tags,
@@ -986,6 +986,8 @@ pub(super) fn load_projectile_catalog(
         &INTERNAL_PROJECTILES,
         &INTERNAL_PROJECTILE_GROUPS,
     );
+    catalog.artifacts = order.artifacts;
+    catalog.order_projectiles(order.projectiles);
     catalog.collection_table0 = collection_table0_load_order(
         mesh,
         mesh_data,
@@ -1652,6 +1654,53 @@ mod table0_tests {
             tag_id: FourCC::new(tag_id),
             user_data,
         }
+    }
+
+    /// INVENTORY commands name a projectile definition by its index in this order.
+    #[test]
+    fn projectiles_are_indexed_in_the_originals_load_order() {
+        let mut tags = MemTags::default();
+        tags.insert(*b"obje", *b"obj1", vec![0; 64]);
+        // A projectile loads the one at 0x14 before its detonation group's.
+        let mut first = make_proj(0, *b"col1", *b"obj1");
+        write_fourcc(&mut first, 0x10, *b"grp1");
+        write_fourcc(&mut first, 0x14, *b"prjz");
+        tags.insert(*b"proj", *b"prja", first);
+        for id in [b"prjz", b"prjg", b"scnp"] {
+            tags.insert(*b"proj", *id, make_proj(0, *b"col1", *b"obj1"));
+        }
+        tags.insert(*b"prgr", *b"grp1", make_prgr(None, &[*b"prjg"]));
+        let mut scenery = make_scen(*b"cor1", *b"obj1", None);
+        write_fourcc(&mut scenery, 0x0c, *b"scnp");
+        tags.insert(*b"scen", *b"scn1", scenery);
+        let entry = |marker_type, id: &[u8; 4]| MarkerPaletteEntry {
+            marker_type,
+            flags: 0,
+            tag_id: FourCC::new(*id),
+            user_data: [0; 24],
+        };
+        // Scenery comes before the projectiles of the map, wherever the palette has them.
+        let mesh = empty_mesh(vec![entry(9, b"prja"), entry(1, b"scn1")]);
+        let order = crate::artifact_order::definition_load_order(
+            &mesh,
+            None,
+            &tags,
+            crate::gameplay::GAMEPLAY_1_8_5,
+            &[],
+            &[],
+            &[],
+        );
+        let names = |tags: &[[u8; 4]]| tags.iter().map(|t| FourCC::new(*t)).collect::<Vec<_>>();
+        let loaded = names(&[*b"scnp", *b"prja", *b"prjz", *b"prjg"]);
+        assert_eq!(order.projectiles, loaded);
+
+        let mut catalog = crate::projectile_groups::ProjectileCatalog {
+            projectile_order: names(&[*b"prjg", *b"more", *b"prja"]),
+            ..Default::default()
+        };
+        catalog.order_projectiles(order.projectiles);
+        assert_eq!(catalog.projectile_order[..4], loaded);
+        assert_eq!(catalog.projectile_order[4..], names(&[*b"more"]));
     }
 
     #[test]

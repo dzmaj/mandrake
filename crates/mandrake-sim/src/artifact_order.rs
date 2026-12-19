@@ -64,7 +64,14 @@ struct Walk<'a> {
     tags: &'a dyn TagSource,
     gameplay: i32,
     state: HashMap<(Class, FourCC), State>,
-    artifacts: Vec<(FourCC, Vec<u8>)>,
+    order: LoadOrder,
+}
+
+/// Definitions in the order the original loads them, which is the order of their indexes there.
+#[derive(Debug, Default)]
+pub(crate) struct LoadOrder {
+    pub artifacts: Vec<(FourCC, Vec<u8>)>,
+    pub projectiles: Vec<FourCC>,
 }
 
 impl Walk<'_> {
@@ -79,8 +86,10 @@ impl Walk<'_> {
             return false;
         };
         self.state.insert((class, id), State::Loaded);
-        if class == Class::Artifact {
-            self.artifacts.push((id, d.clone()));
+        match class {
+            Class::Artifact => self.order.artifacts.push((id, d.clone())),
+            Class::Projectile => self.order.projectiles.push(id),
+            _ => {}
         }
         let ok = match class {
             Class::Media => self.media(&d),
@@ -208,7 +217,7 @@ impl Walk<'_> {
     }
 }
 
-pub(crate) fn artifact_load_order(
+pub(crate) fn definition_load_order(
     mesh: &MeshTag,
     actions: Option<&MeshMapActions>,
     tags: &dyn TagSource,
@@ -216,12 +225,12 @@ pub(crate) fn artifact_load_order(
     player_teams: &[i16],
     internal_projectiles: &[[u8; 4]],
     internal_groups: &[[u8; 4]],
-) -> Vec<(FourCC, Vec<u8>)> {
+) -> LoadOrder {
     let mut w = Walk {
         tags,
         gameplay,
         state: HashMap::new(),
-        artifacts: Vec::new(),
+        order: LoadOrder::default(),
     };
     w.optional(Class::Media, named(u32::from_be_bytes(mesh.media_tag.0)));
     for &p in internal_projectiles {
@@ -266,5 +275,5 @@ pub(crate) fn artifact_load_order(
             }
         }
     }
-    w.artifacts
+    w.order
 }

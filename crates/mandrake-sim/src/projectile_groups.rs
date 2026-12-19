@@ -129,10 +129,19 @@ pub struct ProjectileCatalog {
 
 impl ProjectileCatalog {
     pub fn insert_projectile(&mut self, id: FourCC, def: ProjectileDefinition) {
-        if !self.projectiles.contains_key(&id) {
+        if !self.projectile_order.contains(&id) {
             self.projectile_order.push(id);
         }
         self.projectiles.insert(id, def);
+    }
+
+    /// Puts the definitions in the original's load order. Commands name a projectile definition by
+    /// its index there. Definitions the original doesn't load come last.
+    pub(crate) fn order_projectiles(&mut self, mut order: Vec<FourCC>) {
+        let known: std::collections::HashSet<FourCC> = order.iter().copied().collect();
+        let rest = std::mem::take(&mut self.projectile_order).into_iter();
+        order.extend(rest.filter(|p| !known.contains(p)));
+        self.projectile_order = order;
     }
 
     pub fn table0_core(&self, collection: FourCC) -> Option<FourCC> {
