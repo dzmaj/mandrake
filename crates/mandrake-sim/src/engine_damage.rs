@@ -1844,7 +1844,12 @@ impl WorldHooks<'_, '_> {
                         shading_object: source.index,
                         object: source.index,
                         owner: -1,
-                        point: source.position,
+                        point: [
+                            source.position[0],
+                            source.position[1],
+                            source.position[2]
+                                + ((i32::from(source.bottom) + i32::from(source.top)) >> 1),
+                        ],
                         magnitude: 0,
                         velocity: [0; 3],
                     };
@@ -3934,5 +3939,29 @@ mod tests {
             1
         );
         assert_eq!(w.statistics.units[1].totals.kills, 1);
+    }
+
+    #[test]
+    fn a_unit_killed_while_held_bursts_from_the_middle_of_its_body() {
+        use mandrake_common::FourCC;
+        let (mut w, mut mv) = hit_world();
+        w.monsters[0].object.vitality = -1;
+        w.monsters[0].object.z = 1_000;
+        mv.pose_timer = -1;
+        let collection = w.monsters[0].object.collection;
+        for header in w.collections.get_mut(&collection).unwrap() {
+            header.world_bounds.bottom = -40;
+            header.world_bounds.top = 240;
+        }
+        let burst = FourCC::new(*b"brst");
+        let raw = vec![0u8; mandrake_tag::projectile::PROJECTILE_GROUP_DEFINITION_SIZE];
+        let group = mandrake_tag::ProjectileGroupDefinition::from_bytes(burst, &raw).unwrap();
+        w.catalog.groups.insert(burst, group);
+        w.monster_definitions[0].held_vitality_multiplier = 0;
+        w.monster_definitions[0].ai.raw[0x1a4..0x1a8].copy_from_slice(&burst.0);
+
+        with_hooks(&mut w, |h| h.held_handler(&mut mv)).0.unwrap();
+        let launched = w.launched_groups.iter().find(|(d, _)| d.group == burst);
+        assert_eq!(launched.unwrap().0.point, [10_000, 10_000, 1_100]);
     }
 }
