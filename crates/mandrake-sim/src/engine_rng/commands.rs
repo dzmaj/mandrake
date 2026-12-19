@@ -876,8 +876,9 @@ impl EngineWorld {
         header: MovementHeader,
         action: i32,
     ) -> Result<(), Unmodelled> {
-        let player = self.local_player;
-        self.execute_movement_command(monsters, points, header, action, player)
+        // The original makes these orders with player byte -1, so they take the default formation
+        // definition and not the one the local player's SYNC_FORMATION gave.
+        self.execute_movement_command(monsters, points, header, action, -1)
     }
 
     pub fn execute_movement_command(

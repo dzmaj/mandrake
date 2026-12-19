@@ -73,6 +73,47 @@ fn width_non_positive_formation_pads_destinations_without_panic_or_hang() {
 }
 
 #[test]
+fn scripted_moves_ignore_the_local_players_formation_definition() {
+    let destinations = |custom: bool, scripted: bool| {
+        let mut world = EngineWorld::default();
+        world.mesh_cells = (64, 64);
+        world.local_player = 0;
+        world.formation_definition = FormationDefinition::STATIC_DEFAULT;
+        world.monsters = (0..4)
+            .map(|i| test_monster(i, 10 + i as i16, (1000 + 200 * i as i32, 1000)))
+            .collect();
+        for (slot, m) in world.monsters.iter_mut().enumerate() {
+            m.formation.slot = slot as i16;
+        }
+        if custom {
+            let mut wide = FormationDefinition::STATIC_DEFAULT;
+            wide.fields[1] *= 2;
+            world.set_formation_definition_for_player(0, wide);
+        }
+        let header = MovementHeader {
+            flags: 8,
+            formation: 0,
+            facing: 0,
+        };
+        let (monsters, target) = ([0, 1, 2, 3], [(16384, 16384)]);
+        if scripted {
+            world.movement_command(&monsters, &target, header, 5)
+        } else {
+            world.execute_movement_command(&monsters, &target, header, -1, 0)
+        }
+        .unwrap();
+        world
+            .pending_orders
+            .iter()
+            .map(|o| o.waypoints.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(destinations(false, true).len(), 4);
+    assert_eq!(destinations(true, true), destinations(false, true));
+    assert_ne!(destinations(true, false), destinations(false, false));
+}
+
+#[test]
 fn cyclic_map_actions_activate_and_deactivate_terminate() {
     let param = |name: &[u8; 4], ids: &[i32]| MapActionParameter {
         kind: 3,
