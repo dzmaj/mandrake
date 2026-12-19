@@ -3,6 +3,7 @@ use mandrake_rec::{CommandPacket, CommandPayload, CommandType, RawCommand};
 use mandrake_tag::CollectionReference;
 
 use crate::draw_site;
+use crate::engine_rng::UnitRow;
 use crate::engine_rng::{EngineRng, EngineWorld, TagSource, Unmodelled};
 use crate::game_state::{FLAG_OUT_OF_SYNC, FLAG_SAVE_LOADED};
 use crate::players::{PlayerColor, PlayerName, player_name};
@@ -180,7 +181,7 @@ pub fn save_loaded_command(tick: u32, observer: SaveLoaded) -> CommandPacket {
     packet(tick, 0xff, SAVE_LOADED, observer.to_bytes())
 }
 
-fn names_equal(a: &PlayerName, b: &PlayerName) -> bool {
+pub(crate) fn names_equal(a: &PlayerName, b: &PlayerName) -> bool {
     let end = |n: &PlayerName| n.iter().position(|&c| c == 0).unwrap_or(n.len());
     a[..end(a)] == b[..end(b)]
 }
@@ -377,30 +378,51 @@ impl EngineWorld {
             }
         }
         let p16 = p as i16;
-        let creation = self.marker_creation.clone();
-        if let Some(creation) = &creation {
-            let tags: Vec<FourCC> = creation
-                .mesh
-                .palettes
-                .iter()
-                .filter(|e| e.marker_type == 3)
-                .filter(|e| e.team_index() != -1 && e.team_index() == i16::from(team))
-                .map(|e| e.tag_id)
-                .collect();
-            for tag in tags {
-                self.update_custom_unit_definition_for_player(creation.as_ref(), tag, p16, rng)?;
-            }
-            let artifacts: Vec<FourCC> = self
-                .catalog
-                .artifacts
-                .iter()
-                .filter_map(|(_, d)| artifact_unit(d))
-                .collect();
-            for tag in artifacts {
+        if let Some(creation) = self.marker_creation.clone() {
+            for tag in self.team_unit_definitions(&creation.mesh, i16::from(team)) {
                 self.update_custom_unit_definition_for_player(creation.as_ref(), tag, p16, rng)?;
             }
         }
         Ok(())
+    }
+
+    /// Gives a player who joins a game in progress their own copies of the unit definitions.
+    /// Each copy in the player's colors costs a draw.
+    pub(crate) fn customize_units_for_player(
+        &mut self,
+        p: usize,
+        rng: &mut EngineRng,
+    ) -> Result<(), Unmodelled> {
+        let Some(creation) = self.marker_creation.clone() else {
+            return Ok(());
+        };
+        let tags: &dyn TagSource = creation.as_ref();
+        let team = i16::from(self.players.players[p].team);
+        for unit in self.team_unit_definitions(&creation.mesh, team) {
+            let key = (u32::from_be_bytes(unit.0), p as i16);
+            if self.unit_rows.contains_key(&key) || tags.tag(*b"unit", unit).is_none() {
+                continue;
+            }
+            let custom_core = self.unit_takes_player_colors(tags, unit, p as i16)?;
+            if custom_core {
+                rng.draw(draw_site::CUSTOM_CORE);
+            }
+            self.statistics.player_row(key.0, p as i16);
+            let owner = p as i16;
+            self.unit_rows.insert(key, UnitRow { owner, custom_core });
+        }
+        Ok(())
+    }
+
+    /// The units in a team's palette entries, then those that artifacts turn units into.
+    fn team_unit_definitions(&self, mesh: &mandrake_tag::MeshTag, team: i16) -> Vec<FourCC> {
+        let palettes = mesh.palettes.iter().filter(|e| e.marker_type == 3);
+        let artifacts = self.catalog.artifacts.iter();
+        palettes
+            .filter(|e| e.team_index() != -1 && e.team_index() == team)
+            .map(|e| e.tag_id)
+            .chain(artifacts.filter_map(|(_, d)| artifact_unit(d)))
+            .collect()
     }
 
     pub fn update_custom_unit_definition_for_player(
@@ -417,6 +439,22 @@ impl EngineWorld {
         if row.owner != p || !row.custom_core {
             return Ok(());
         }
+        let custom = self.unit_takes_player_colors(tags, unit, p)?;
+        if custom {
+            rng.draw(draw_site::CUSTOM_CORE);
+        }
+        if let Some(r) = self.unit_rows.get_mut(&key) {
+            r.custom_core = custom;
+        }
+        Ok(())
+    }
+
+    fn unit_takes_player_colors(
+        &self,
+        tags: &dyn TagSource,
+        unit: FourCC,
+        p: i16,
+    ) -> Result<bool, Unmodelled> {
         let colors = usize::try_from(p)
             .ok()
             .filter(|&i| {
@@ -427,8 +465,8 @@ impl EngineWorld {
             })
             .and_then(|i| self.players.colors.get(i))
             .copied();
-        let custom = match colors {
-            None => false,
+        match colors {
+            None => Ok(false),
             Some(colors) => {
                 let data = tags
                     .tag(*b"unit", unit)
@@ -456,16 +494,11 @@ impl EngineWorld {
                         )
                     })?;
                 let hue_flags = crate::players::collection_hue_flags(&collection);
-                crate::players::colors_replace_core(&core, &hue_flags, &colors)
+                Ok(crate::players::colors_replace_core(
+                    &core, &hue_flags, &colors,
+                ))
             }
-        };
-        if custom {
-            rng.draw(draw_site::CUSTOM_CORE);
         }
-        if let Some(r) = self.unit_rows.get_mut(&key) {
-            r.custom_core = custom;
-        }
-        Ok(())
     }
 
     pub fn set_team_captain(&mut self, data: &[u8]) {

@@ -1663,4 +1663,45 @@ mod rename_mover_tests {
             Some(17),
         );
     }
+
+    #[test]
+    fn a_player_who_joins_mid_game_gets_their_own_unit_definitions() {
+        use crate::save_restore::ADD_PLAYER;
+        let (mut sim, unit_tag, _, _) = synthetic_loaded_sim();
+        sim.engine.formation_globals.gameplay_version =
+            mandrake_common::game_options::GAMEPLAY_1_8_5;
+        sim.engine.players.teams = vec![crate::players::Team {
+            flags: 0,
+            players: 0,
+            player: -1,
+        }];
+        let before = sim.engine.players.players.len();
+        let join = |id: i32, name: &[u8]| {
+            let mut raw = vec![0u8; 0x60];
+            raw[0..4].copy_from_slice(&id.to_be_bytes());
+            raw[0x10..0x10 + name.len()].copy_from_slice(name);
+            mandrake_rec::CommandPacket {
+                tick: 0,
+                player_index: 0xff,
+                command_type: mandrake_rec::CommandType::from_u8(ADD_PLAYER),
+                payload: mandrake_rec::CommandPayload::Unknown(mandrake_rec::RawCommand {
+                    command_type: ADD_PLAYER,
+                    data: raw.clone(),
+                }),
+                raw_payload: raw,
+            }
+        };
+        sim.execute_monster_command(&join(7, b"Newcomer"));
+        assert!(sim.engine_stop.is_none(), "{:?}", sim.engine_stop);
+        assert_eq!(sim.engine.players.players.len(), before + 1);
+        let key = (u32::from_be_bytes(unit_tag.0), before as i16);
+        let row = sim.engine.unit_rows.get(&key);
+        assert_eq!(row.expect("their unit definition").owner, before as i16);
+
+        // Someone who dropped comes back with another id, and is known by their name.
+        sim.engine.players.players[before].flags |= 4;
+        sim.execute_monster_command(&join(9, b"Newcomer"));
+        assert_eq!(sim.engine.players.players.len(), before + 1);
+        assert_eq!(sim.engine.players.players[before].id, 9);
+    }
 }

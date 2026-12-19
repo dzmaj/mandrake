@@ -447,20 +447,21 @@ impl Simulation {
         let Some(command) = save_restore::ReplacePlayer::from_bytes(&c.raw_payload) else {
             return;
         };
-        let mut rng_state = std::mem::take(&mut self.rng);
-        let mut sites = std::mem::take(&mut self.engine_sites);
-        let r = Some({
-            let mut rng = engine_rng::EngineRng {
-                rng: &mut rng_state,
-                sites: &mut sites,
-            };
-            self.engine.replace_player(&command, &mut rng)
-        });
-        self.rng = rng_state;
-        self.engine_sites = sites;
-        if let Some(Err(e)) = r {
+        let r = self.with_engine_rng(|w, rng| w.replace_player(&command, rng));
+        if let Err(e) = r {
             self.engine_stop.get_or_insert(e);
         }
+    }
+
+    fn with_engine_rng<T>(
+        &mut self,
+        f: impl FnOnce(&mut engine_rng::EngineWorld, &mut engine_rng::EngineRng) -> T,
+    ) -> T {
+        let mut rng = engine_rng::EngineRng {
+            rng: &mut self.rng,
+            sites: &mut self.engine_sites,
+        };
+        f(&mut self.engine, &mut rng)
     }
 
     pub fn end_saved_game_replay(&mut self, observer: save_restore::SaveLoaded) {
@@ -656,13 +657,19 @@ impl Simulation {
             (false, captain_idx)
         };
 
+        let name = players::player_name(&raw[0x10..0x2f]);
         let mut match_index = None;
         if gameplay > game_options::GAMEPLAY_1_8_4 {
             for (i, p) in w.players.players.iter().enumerate() {
                 if p.field_09 == 0 && (p.flags & 0x04) != 0 {
                     let is_obs_team = team == -1;
                     let is_obs_player = (p.flags & 0x40) != 0;
-                    if is_obs_team == is_obs_player && p.id == id {
+                    if is_obs_team == is_obs_player
+                        && w.players
+                            .names
+                            .get(i)
+                            .is_some_and(|n| save_restore::names_equal(n, &name))
+                    {
                         match_index = Some(i);
                         break;
                     }
@@ -681,6 +688,18 @@ impl Simulation {
         };
         let mut player_colors: [players::PlayerColor; 2] = [color(0), color(8)];
 
+        if !team_is_none {
+            let mut teammates: Vec<players::PlayerColor> = (0..w.players.players.len())
+                .filter(|&j| match_index != Some(j))
+                .filter(|&j| i16::from(w.players.players[j].team) == team)
+                .filter_map(|j| w.players.colors.get(j).map(|c| c[1]))
+                .collect();
+            if gameplay <= game_options::GAMEPLAY_1_8_4 {
+                // The player's own entry, not filled in yet.
+                teammates.push([0; 4]);
+            }
+            players::arbitrate_color(&mut player_colors[0], id, &teammates);
+        }
         if let Some(c_idx) = captain_index
             && let Some(&capt_colors) = w.players.colors.get(c_idx)
         {
@@ -710,6 +729,8 @@ impl Simulation {
                 id,
             });
             w.players.colors.push(player_colors);
+            w.players.names.resize(i, [0; 32]);
+            w.players.names.push(name);
             (i, true)
         };
 
@@ -718,6 +739,11 @@ impl Simulation {
                 w.players.teams.iter().filter(|t| t.players != 0).count() as i32;
         }
 
+        let r = self.with_engine_rng(|w, rng| w.customize_units_for_player(player_index, rng));
+        if let Err(e) = r {
+            self.engine_stop.get_or_insert(e);
+        }
+        let w = &mut self.engine;
         if is_new {
             if w.statistics.player_rankings.len() <= player_index {
                 w.statistics
