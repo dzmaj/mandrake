@@ -1673,6 +1673,8 @@ pub(crate) fn host_lobby_with_mode(
     }
     endpoint.set_internal_messages(internal_strings(&args.archive));
     info!("net: listening on {:?}", endpoint.listen_addr());
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::port_forward::attach(&mut endpoint, args.upnp_enabled());
     prepare(&mut endpoint)?;
     let deadline = Duration::from_secs_f64(args.net_timeout);
     let mut ready_since: Option<Instant> = None;

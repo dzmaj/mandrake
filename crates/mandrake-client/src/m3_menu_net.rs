@@ -85,6 +85,8 @@ pub struct M3MenuNet {
     #[cfg(not(target_arch = "wasm32"))]
     pending_proxy_peers: Vec<crate::net_game::PendingProxyPeer>,
     #[cfg(not(target_arch = "wasm32"))]
+    upnp: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     active_proxy_dials: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     cli_metaserver_host: Option<String>,
@@ -133,6 +135,8 @@ impl M3MenuNet {
             #[cfg(not(target_arch = "wasm32"))]
             pending_proxy_peers: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
+            upnp: false,
+            #[cfg(not(target_arch = "wasm32"))]
             active_proxy_dials: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cli_metaserver_host,
             metaserver_startup_requested: false,
@@ -160,6 +164,11 @@ impl M3MenuNet {
 
     pub fn host_port(&self) -> u16 {
         self.host_port
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_upnp(&mut self, enabled: bool) {
+        self.upnp = enabled;
     }
 
     pub fn set_metaserver_startup_requested(&mut self, requested: bool) {
@@ -462,6 +471,7 @@ impl M3MenuNet {
                 match Endpoint::host_with_mode(port, options, mode, 0) {
                     Ok(mut endpoint) => {
                         info!("m3 net: hosting on {:?}", endpoint.listen_addr());
+                        crate::port_forward::attach(&mut endpoint, self.upnp);
                         endpoint.set_internal_messages(self.internal.clone());
                         if let Some(waker) = &self.waker {
                             endpoint.set_waker(Some(waker.clone()));

@@ -870,6 +870,34 @@ pub fn write_experimental_config_file(path: &Path, cfg: &ExperimentalConfig) -> 
     )
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostingConfig {
+    /// `None` leaves the client's default.
+    pub upnp: Option<bool>,
+}
+
+pub fn parse_hosting_table(text: &str) -> (HostingConfig, Vec<String>) {
+    let mut cfg = HostingConfig::default();
+    let mut problems = Vec::new();
+    let doc = match toml_edit::Document::parse(text.to_owned()) {
+        Ok(doc) => doc,
+        Err(e) => {
+            problems.push(format!("not TOML: {}", e.message().trim()));
+            return (cfg, problems);
+        }
+    };
+    for (key, item) in doc.as_table().iter() {
+        match key {
+            "upnp" => match item.as_bool() {
+                Some(v) => cfg.upnp = Some(v),
+                None => problems.push("`upnp` must be true or false".to_owned()),
+            },
+            _ => problems.push(format!("unknown key `{key}` (expected upnp)")),
+        }
+    }
+    (cfg, problems)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfiguredGamePaths {
     pub myth2_data: Option<PathBuf>,
@@ -1206,6 +1234,17 @@ keep = true
         assert!(sflags.contains(&("sound_3d", ["--3d-sound".to_owned(), "off".to_owned()])));
         assert!(sflags.contains(&("hrtf", ["--hrtf".to_owned(), "on".to_owned()])));
         assert!(sflags.contains(&("reverb", ["--reverb".to_owned(), "on".to_owned()])));
+    }
+
+    #[test]
+    fn hosting_table_parses_upnp() {
+        let of = |text: &str| parse_hosting_table(&table_text(text, &["hosting"]));
+        assert_eq!(of(DEFAULT_CONF_TOML), (HostingConfig::default(), vec![]));
+        assert_eq!(of("[hosting]\nupnp = false\n").0.upnp, Some(false));
+        assert_eq!(of("[hosting]\nupnp = true\n").0.upnp, Some(true));
+        let (bad, problems) = parse_hosting_table("upnp = \"yes\"\nextra = 1\n");
+        assert_eq!(bad.upnp, None);
+        assert_eq!(problems.len(), 2);
     }
 
     #[test]

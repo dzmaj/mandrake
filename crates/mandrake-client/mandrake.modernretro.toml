@@ -67,6 +67,10 @@ hrtf = false
 # keeping open/outdoor maps dry), "on" (full engine EAX reverb), or "off" (dry with 3D panning).
 reverb = "auto"
 
+[hosting]
+# Ask the router (UPnP) to forward the game's port while you host.
+# upnp = true
+
 [plugins]
 # auto_fetch = true
 # allow_peer_uploads = false

@@ -319,6 +319,11 @@ pub fn parse_args(words: Vec<OsString>) -> Result<Args, clap::Error> {
     for p in exp_problems {
         eprintln!("experimental: {}: {p}; left out", path.display());
     }
+    let (hosting, hosting_problems) =
+        mandrake_conf::parse_hosting_table(&table_text(&text, &["hosting"]));
+    for p in hosting_problems {
+        eprintln!("hosting: {}: {p}; left out", path.display());
+    }
     let plugins_slice = table_text(&text, &["plugins"]);
     let plugins_table_empty = toml_edit::Document::parse(plugins_slice.clone())
         .ok()
@@ -412,6 +417,7 @@ pub fn parse_args(words: Vec<OsString>) -> Result<Args, clap::Error> {
         args.archive = crate::args::default_archive();
     }
     args.plugins_settings = plugins_cfg;
+    args.hosting = hosting;
     apply_plugin_cli_overrides(&mut args);
     Ok(args)
 }

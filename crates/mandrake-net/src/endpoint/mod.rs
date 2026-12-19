@@ -30,6 +30,7 @@ impl Drop for HostPeerPlugins {
 pub struct Endpoint {
     role: Role,
     notify: Arc<Notify>,
+    held: Vec<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 #[derive(Debug)]
@@ -99,6 +100,7 @@ impl Endpoint {
                 host_lost: false,
             },
             notify,
+            held: Vec::new(),
         };
         e.flush();
         Ok(e)
@@ -135,6 +137,7 @@ impl Endpoint {
                 host_lost: false,
             },
             notify: Arc::new(Notify::default()),
+            held: Vec::new(),
         };
         e.flush();
         e
@@ -172,6 +175,7 @@ impl Endpoint {
                 host_lost: false,
             },
             notify: Arc::new(Notify::default()),
+            held: Vec::new(),
         };
         e.flush();
         e
@@ -225,7 +229,14 @@ impl Endpoint {
                 )),
             },
             notify: Arc::new(Notify::default()),
+            held: Vec::new(),
         })
+    }
+
+    /// Keeps `guard` until this endpoint closes: it is dropped with the endpoint, however the game
+    /// is left.
+    pub fn hold_while_open(&mut self, guard: Box<dyn std::any::Any + Send + Sync>) {
+        self.held.push(guard);
     }
 
     pub fn accept_outbound_peer(&mut self, mut connection: Connection) -> Option<u8> {

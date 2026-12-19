@@ -137,6 +137,15 @@
 # m3_maps_in_myth2 = false
 
 # ---------------------------------------------------------------------------------------------
+# [hosting]: hosting multiplayer games, in all games (read at the start).
+# ---------------------------------------------------------------------------------------------
+[hosting]
+# While you host, ask your router (over UPnP) to forward the game's TCP port to this computer, so
+# that players on the internet can join. The forward is removed when you leave the game. false
+# never asks. --upnp on|off wins for a run. A headless run asks only if told to.
+# upnp = true
+
+# ---------------------------------------------------------------------------------------------
 # [plugins]: missing-plugin auto-fetch and registry configuration (read at startup and in menus).
 # ---------------------------------------------------------------------------------------------
 [plugins]

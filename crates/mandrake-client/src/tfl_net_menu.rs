@@ -82,6 +82,8 @@ pub(crate) struct TflMenuNet {
     #[cfg(not(target_arch = "wasm32"))]
     pending_proxy_peers: Vec<crate::net_game::PendingProxyPeer>,
     #[cfg(not(target_arch = "wasm32"))]
+    upnp: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     active_proxy_dials: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     cli_metaserver_host: Option<String>,
@@ -146,6 +148,8 @@ impl TflMenuNet {
             #[cfg(not(target_arch = "wasm32"))]
             pending_proxy_peers: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
+            upnp: false,
+            #[cfg(not(target_arch = "wasm32"))]
             active_proxy_dials: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cli_metaserver_host,
             metaserver_startup_requested: false,
@@ -195,6 +199,11 @@ impl TflMenuNet {
     pub(crate) fn set_host_defaults(&mut self, port: u16, game_name: mandrake_session::Text) {
         self.host_port = port;
         self.host_game_name = game_name;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_upnp(&mut self, enabled: bool) {
+        self.upnp = enabled;
     }
 
     pub(crate) fn set_metaserver_startup_requested(&mut self, requested: bool) {
@@ -503,6 +512,7 @@ impl TflMenuNet {
                 match Endpoint::host_with_mode(port, options, mode, 0) {
                     Ok(mut endpoint) => {
                         info!("TFL net: hosting on {:?}", endpoint.listen_addr());
+                        crate::port_forward::attach(&mut endpoint, self.upnp);
                         endpoint.set_waker(self.waker.clone());
                         endpoint.set_internal_messages(self.internal.clone());
                         self.held = HeldEndpoint::Lobby(Box::new(self.new_loop(endpoint)));

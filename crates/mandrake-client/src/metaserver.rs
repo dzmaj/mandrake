@@ -1148,11 +1148,88 @@ mod native {
         login_host: String,
         peer_is_private: Arc<AtomicBool>,
         dial: DialFn,
+        held_listing: Option<HeldListing>,
+    }
+
+    /// A game to be listed once the router has been asked to forward its port: the metaserver
+    /// tests the port as it lists the game, and proxies a host it can't reach.
+    struct HeldListing {
+        port: u16,
+        order_index: u16,
+        blob: Box<MetaserverGameBlob>,
+        until: Instant,
+    }
+
+    impl HeldListing {
+        fn is_due(&self) -> bool {
+            Instant::now() >= self.until || !crate::port_forward::first_attempt_pending(self.port)
+        }
     }
 
     impl WorkerState {
         fn now_ms(&self) -> u64 {
             self.epoch.elapsed().as_millis() as u64
+        }
+
+        /// Takes a command that waits with, or changes, the held listing; gives back the others.
+        fn hold_listing(&mut self, cmd: WorkerCommand) -> Option<WorkerCommand> {
+            match cmd {
+                WorkerCommand::SyncGameAdd {
+                    port,
+                    order_index,
+                    blob,
+                } if crate::port_forward::first_attempt_pending(port) => {
+                    self.held_listing = Some(HeldListing {
+                        port,
+                        order_index,
+                        blob,
+                        until: Instant::now() + crate::port_forward::FIRST_ATTEMPT_WAIT,
+                    });
+                    None
+                }
+                WorkerCommand::SyncGameUpdate {
+                    port,
+                    order_index,
+                    blob,
+                } => match self.held_listing.as_mut() {
+                    Some(held) => {
+                        held.port = port;
+                        held.order_index = order_index;
+                        held.blob = blob;
+                        None
+                    }
+                    None => Some(WorkerCommand::SyncGameUpdate {
+                        port,
+                        order_index,
+                        blob,
+                    }),
+                },
+                WorkerCommand::SyncGameRemove if self.held_listing.take().is_some() => None,
+                cmd @ (WorkerCommand::SyncGameAdd { .. }
+                | WorkerCommand::ConnectLogin { .. }
+                | WorkerCommand::ConnectRoom(_)
+                | WorkerCommand::Disconnect
+                | WorkerCommand::Shutdown) => {
+                    self.held_listing = None;
+                    Some(cmd)
+                }
+                cmd @ (WorkerCommand::SendGamePlayerList { .. }
+                | WorkerCommand::SendGamePlayerTeams(_)
+                | WorkerCommand::SendStartGame { .. }) => {
+                    self.send_held_listing();
+                    Some(cmd)
+                }
+                cmd => Some(cmd),
+            }
+        }
+
+        fn send_held_listing(&mut self) {
+            let now_ms = self.now_ms();
+            if let Some(held) = self.held_listing.take()
+                && let Some(client) = self.client.as_mut()
+            {
+                client.add_game(held.port, held.order_index, &held.blob, now_ms);
+            }
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -1461,6 +1538,9 @@ mod native {
         waker: &Arc<Mutex<Option<Waker>>>,
     ) -> bool {
         let now_ms = st.now_ms();
+        let Some(cmd) = st.hold_listing(cmd) else {
+            return true;
+        };
         match cmd {
             WorkerCommand::Shutdown => {
                 st.cancel_pending_connect();
@@ -1687,6 +1767,7 @@ mod native {
             login_host: String::new(),
             peer_is_private,
             dial,
+            held_listing: None,
         };
         let mut read_buf = [0u8; 4096];
 
@@ -1745,6 +1826,9 @@ mod native {
             let mut events = Vec::new();
             let now_ms = st.now_ms();
 
+            if st.held_listing.as_ref().is_some_and(HeldListing::is_due) {
+                st.send_held_listing();
+            }
             if let Err(err) = st.flush() {
                 socket_err = Some(err);
             }
@@ -1865,6 +1949,61 @@ mod native {
                 language: 0,
                 game_kind: mandrake_net::game_kind::GameKind::Myth2,
             }
+        }
+
+        #[test]
+        fn a_listing_waits_for_the_first_port_forward_attempt() {
+            let mut st = WorkerState {
+                epoch: Instant::now(),
+                client: None,
+                stream: None,
+                pending_connect: None,
+                login_host: String::new(),
+                peer_is_private: Arc::new(AtomicBool::new(false)),
+                dial: Arc::new(|_, _, _| Err(io::ErrorKind::Other.into())),
+                held_listing: None,
+            };
+            let blob = |players: u8| {
+                let body = vec![0u8; mandrake_net::game_description::FIXED_SIZE + 2];
+                let description =
+                    mandrake_net::game_description::GameDescription::read(&body).unwrap();
+                let mut blob = MetaserverGameBlob::from_game_description(&description, 1);
+                blob.player_count = players;
+                Box::new(blob)
+            };
+            let add = |port| WorkerCommand::SyncGameAdd {
+                port,
+                order_index: 0,
+                blob: blob(1),
+            };
+            const PORT: u16 = 34_532;
+            assert!(st.hold_listing(add(PORT)).is_some(), "nothing to wait for");
+
+            let attempt = crate::port_forward::pretend_first_attempt(PORT);
+            assert!(st.hold_listing(add(PORT)).is_none());
+            let update = WorkerCommand::SyncGameUpdate {
+                port: PORT,
+                order_index: 0,
+                blob: blob(2),
+            };
+            assert!(st.hold_listing(update).is_none());
+            let held = st.held_listing.as_ref().unwrap();
+            assert_eq!(
+                held.blob.player_count, 2,
+                "the newest description is listed"
+            );
+            assert!(!held.is_due());
+            assert!(st.hold_listing(WorkerCommand::QueryBuddies).is_some());
+            assert!(st.held_listing.is_some());
+            drop(attempt);
+            assert!(st.held_listing.as_ref().unwrap().is_due());
+
+            assert!(st.hold_listing(WorkerCommand::SyncGameRemove).is_none());
+            assert!(
+                st.held_listing.is_none(),
+                "a game never listed isn't removed"
+            );
+            assert!(st.hold_listing(WorkerCommand::SyncGameRemove).is_some());
         }
 
         #[test]

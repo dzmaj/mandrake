@@ -95,6 +95,14 @@ pub enum AsyncStreaming {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Upnp {
+    #[value(alias = "true")]
+    On,
+    #[value(alias = "false")]
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum PluginAutoFetch {
     #[value(alias = "true")]
     On,
@@ -618,6 +626,17 @@ pub struct Args {
 
     #[arg(
         long,
+        value_enum,
+        num_args = 0..=1,
+        default_missing_value = "on",
+        help = "Ask the router, over UPnP, to forward the game's port while hosting, so that \
+                players on the internet can join: on or off (wins over [hosting] upnp). \
+                Default on, and off with --headless"
+    )]
+    pub(crate) upnp: Option<Upnp>,
+
+    #[arg(
+        long,
         requires = "net_host",
         help = "--net-host's game is co-operative: game option 0x80 over --net-description's. \
                 Only a coop host's pause and speed keys pause and change the game's speed"
@@ -859,6 +878,9 @@ pub struct Args {
 
     #[arg(skip)]
     pub(crate) plugins_settings: mandrake_conf::PluginsSettings,
+
+    #[arg(skip)]
+    pub(crate) hosting: mandrake_conf::HostingConfig,
 
     #[arg(
         long,
@@ -2188,6 +2210,14 @@ impl Args {
         let mut paths = self.check_preset.clone().unwrap_or_default();
         paths.extend(self.check_preset_files.iter().cloned());
         paths
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn upnp_enabled(&self) -> bool {
+        match self.upnp {
+            Some(flag) => flag == Upnp::On,
+            None => self.hosting.upnp.unwrap_or(!self.is_headless()),
+        }
     }
 
     pub(crate) fn is_headless(&self) -> bool {

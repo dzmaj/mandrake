@@ -72,6 +72,8 @@ mod net_menu_common;
 mod overlays;
 mod picking;
 pub(crate) mod plugin_fetch;
+#[cfg(not(target_arch = "wasm32"))]
+mod port_forward;
 mod region_view;
 mod render_passes;
 pub mod replay_hud;
@@ -244,6 +246,8 @@ pub fn run(#[allow(unused_mut)] mut args: Args) -> anyhow::Result<()> {
 
     conf::migrate(args.conf.as_deref());
     conf::set_in_use(args.conf.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    let _port_forwards = port_forward::FinishOnExit;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(source) = args.import_m3_mp_assets.as_deref() {
         return m3_in_m2_adapter::run_import_m3_mp_assets_cli(source, args.conf.as_deref());

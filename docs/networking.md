@@ -516,7 +516,8 @@ outbound TCP-only `Connection` (opened by a host in answer to a metaserver rever
 `HostProxyConnect` request) directly into the host's peer table without a UDP greeting.
 `Endpoint::poll(now_ms)` reads every socket, accepts connections, answers LAN queries while
 advertising, and polls the state machine; `Endpoint::flush` sends; `Endpoint::wait(timeout)` sleeps
-until something arrives; `Endpoint::leave` closes. `Endpoint::joiner` / `joiner_mut` give our own
+until something arrives; `Endpoint::leave` closes; `Endpoint::hold_while_open` keeps a guard that is
+dropped with the endpoint. `Endpoint::joiner` / `joiner_mut` give our own
 player (for a host, its local `Joiner`); `Endpoint::as_host` / `as_host_mut` give the `Host`.
 
 ## How the session and the sim drive it
@@ -634,6 +635,28 @@ lobby packets. The implementation lives under `plugin_transfer::{wire, demux, ho
   bounded `m2pt-worker` threads (`M2PT_MAX_CONCURRENT_HANDLERS = 8`, default 2 concurrent uploads),
   enforcing rate/size caps, caching SHA-256 entries (`HostPluginHashCache`, capped at
   `M2PT_MAX_HASH_CACHE_ENTRIES = 512`), and verifying SHA-256 + monolith header checksums end-to-end.
+
+## Automatic port forwarding
+
+A host behind a home router can be joined from the internet only if the router forwards the game's
+TCP port. `port_forward.rs` in `mandrake-client` (native only) asks the router for that over UPnP IGD
+(`WANIPConnection` 1 and 2, `WANPPPConnection` 1) whenever the client hosts, unless `[hosting] upnp`
+or `--upnp` turns it off. `mandrake-net` and the dedicated server don't contain it.
+
+- **Only TCP, the same port outside and in.** The UDP socket carries no game data, and the port is
+  the one the metaserver lists, so a different outside port is of no use.
+- **The forward lives as long as the `Endpoint`**, through `Endpoint::hold_while_open`, so every way
+  of leaving a game removes it. Its own thread does the work; nothing waits on the game's frames.
+  `port_forward::FinishOnExit` gives the removal up to 3 s as the process ends.
+- **Leases** are one hour, renewed every half hour, so a crash leaves nothing behind for long. A
+  router that grants only permanent leases (error 725) gets one.
+- **A port forwarded to another device** (error 718) is left alone. A router whose own internet
+  address is private or carrier-grade NAT is reported in the log and not asked.
+- **Listing on a metaserver waits** for the first attempt, at most 6 s
+  (`HeldListing` in `metaserver.rs`): the metaserver tests the port as it lists the game, and sends
+  players through a proxy if it can't reach it.
+- **Addresses from the network are checked.** A gateway's description and control addresses must be
+  plain HTTP on a literal private IPv4 address, both on the same host; redirects aren't followed.
 
 ## LAN game list (`mandrake_net::lan`)
 

@@ -67,6 +67,8 @@ cpal = "0.18"
 rav1d = { version = "1.1", default-features = false, features = ["bitdepth_16"] }
 # HTTP/HTTPS client for plugin downloads (rustls only, no compression or openssl).
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+# XML reader for the router's UPnP answers; already in the lock via fontique.
+roxmltree = "0.21"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 mandrake-server = { path = "../mandrake-server" }

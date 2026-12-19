@@ -68,13 +68,13 @@ pub use preferences::{
     write_preferences, write_resolution_scale,
 };
 pub use toml_patch::{
-    ConfiguredGamePaths, ExperimentalConfig, Header, M3_DISPLAY_PRESET_KEYS,
+    ConfiguredGamePaths, ExperimentalConfig, Header, HostingConfig, M3_DISPLAY_PRESET_KEYS,
     MetaserverHostOverrides, Moved, NET_PROFILE_HEADER, NET_PROFILE_NAME, NEW_FILE_HEADER,
     OLD_LOOK_KEYS, PRESET_KEYS, SOUND_PRESET_KEYS, TablePath, TableSlice, Value, header_line,
     key_repr, line_number_at, lines_by_header, m3_display_preset_flags, merge_missing_tables,
-    nested, parse_experimental_table, preset_flags, read_experimental_config, read_game_paths,
-    read_metaserver_host_overrides, remove_keys, shipped_table, slice_table, sorted_headers,
-    sound_preset_flags, split_table, table_at, table_text, toml_string,
+    nested, parse_experimental_table, parse_hosting_table, preset_flags, read_experimental_config,
+    read_game_paths, read_metaserver_host_overrides, remove_keys, shipped_table, slice_table,
+    sorted_headers, sound_preset_flags, split_table, table_at, table_text, toml_string,
     validate_metaserver_host_override, with_new_look_keys, with_table_of, with_values,
     write_experimental_config, write_metaserver_host_overrides, written_inline,
 };

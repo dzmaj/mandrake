@@ -47,6 +47,10 @@ hrtf = false
 # TFL 1.5's: the band adds to the selection, the double click and the flick as TFL 1.5's.
 # selection = "tfl"
 
+[hosting]
+# Ask the router (UPnP) to forward the game's port while you host.
+# upnp = true
+
 [plugins]
 # auto_fetch = true
 # allow_peer_uploads = false

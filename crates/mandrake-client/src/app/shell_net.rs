@@ -355,8 +355,9 @@ impl Myth2Scene {
                     crate::net_menu_common::build_host_options(*player, password.0, *description);
                 self.net_clock = Instant::now();
                 match Endpoint::host_with_mode(port, options.clone(), mode, 0) {
-                    Ok(endpoint) => {
+                    Ok(mut endpoint) => {
                         info!("net: hosting on {:?}", endpoint.listen_addr());
+                        crate::port_forward::attach(&mut endpoint, shell.args.upnp_enabled());
                         if let Some(menu) = self.menu.as_ref() {
                             sync_host_peer_plugins_with(
                                 &shell.args,

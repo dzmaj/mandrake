@@ -384,6 +384,8 @@ impl M3Menus {
             cli_metaserver_host.clone(),
         );
         net.set_metaserver_startup_requested(args.metaserver_startup_requested());
+        #[cfg(not(target_arch = "wasm32"))]
+        net.set_upnp(args.upnp_enabled());
         let initial_game_name = crate::m3::metaserver::default_m3_game_name(&net_settings);
         let pending_metaserver_startup = if args.metaserver_startup_requested() {
             let shared_m2 = if metaserver_settings.login.0.is_empty() && !args.metaserver_guest {

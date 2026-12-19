@@ -343,6 +343,8 @@ impl Menus {
         );
         net.set_host_defaults(net_settings.port, initial_game_name.clone());
         net.set_metaserver_startup_requested(args.metaserver_startup_requested());
+        #[cfg(not(target_arch = "wasm32"))]
+        net.set_upnp(args.upnp_enabled());
         if !std::sync::Arc::ptr_eq(&archive, &base_archive) {
             net.set_base_archive(base_archive);
         }
