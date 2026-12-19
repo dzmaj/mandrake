@@ -226,7 +226,9 @@ fn load_stages_with(
     *draws = MapLoadDraws::default();
     if !matches!(
         params.gameplay_version,
-        GAMEPLAY_VERSION_1_8_3 | crate::gameplay::GAMEPLAY_1_8_5
+        GAMEPLAY_VERSION_1_8_3
+            | mandrake_common::game_options::GAMEPLAY_1_8_4
+            | crate::gameplay::GAMEPLAY_1_8_5
     ) {
         return Err(Unmodelled::new(
             draw_site::GAMEPLAY_VERSION,
