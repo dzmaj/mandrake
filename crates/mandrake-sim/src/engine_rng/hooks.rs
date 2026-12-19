@@ -196,9 +196,11 @@ impl ModeHooks for WorldHooks<'_, '_> {
             MoveMode::LowVitality => (i16::from(m.object.sequence), 0x100, value(state, m), 13, 0),
             MoveMode::Paralyzed => (def.ai.hit_sequence, 0x100, value(state, m), 14, 0),
             MoveMode::Held => {
-                let seq = if m.mode == 13 {
+                if m.mode == 13 {
                     flags_8_or = 0x0100_0000;
-                    m.object.sequence as i16
+                }
+                let seq = if m.mode == 13 || def.field_199 & 4 != 0 {
+                    i16::from(m.object.sequence)
                 } else {
                     def.ai.hit_sequence
                 };
@@ -1166,5 +1168,35 @@ mod tests {
         assert_eq!(w.monsters[0].object.velocity, [0; 3]);
         assert_eq!(w.monsters[0].facing, mv.facing);
         assert_eq!(w.fade_records.len(), fades_before + 1);
+    }
+
+    #[test]
+    fn a_held_unit_keeps_its_sequence_when_its_definition_asks_for_it() {
+        for (field_199, expected) in [(0, 2), (4, 1)] {
+            let mut w = crate::collide::tests::world((10_000, 10_000), (20_000, 20_000));
+            w.monster_definitions[0].ai.hit_sequence = 2;
+            w.monster_definitions[0].field_199 = field_199;
+            w.monsters[0].mode = MoveMode::Idle.byte();
+            w.monsters[0].object.sequence = 1;
+            let mut mv = crate::collide::tests::mover((10_000, 10_000), (0, 0));
+            let (mut rng_state, mut sites) = (mandrake_math::BungieRng::new(1), Default::default());
+            let mut rng = EngineRng {
+                rng: &mut rng_state,
+                sites: &mut sites,
+            };
+            let mut actions = None;
+            let mut host = crate::engine_attack::NoHost;
+            let mut hooks = WorldHooks {
+                world: &mut w,
+                actions: &mut actions,
+                rng: &mut rng,
+                monster: 0,
+                time: 0,
+                host: &mut host,
+            };
+            mv.set_mode(MoveMode::Held, ModeState::Value(0), &mut hooks)
+                .unwrap();
+            assert_eq!(w.monsters[0].object.sequence, expected);
+        }
     }
 }
