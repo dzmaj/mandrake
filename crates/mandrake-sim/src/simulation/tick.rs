@@ -729,6 +729,24 @@ mod formation_broadcast_tests {
     }
 
     #[test]
+    fn a_plugins_formation_tag_does_not_reach_scripted_orders() {
+        let asmo = FormationDefinition::from_tag(&ASMO_FORM_BYTES).unwrap();
+        let mut world = minimal_world(2);
+        world.formation_definition = asmo;
+        world.set_formation_definition_for_player(1, asmo);
+
+        assert_eq!(
+            world.player_formation(-1),
+            FormationDefinition::STATIC_DEFAULT
+        );
+        assert_eq!(
+            world.player_formation(0),
+            FormationDefinition::STATIC_DEFAULT
+        );
+        assert_eq!(world.player_formation(1), asmo);
+    }
+
+    #[test]
     fn replay_never_broadcasts_local_formation_definition() {
         let asmo = FormationDefinition::from_tag(&ASMO_FORM_BYTES).unwrap();
         let mut sim = Simulation::new(1);

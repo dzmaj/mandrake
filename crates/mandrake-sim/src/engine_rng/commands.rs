@@ -1027,11 +1027,16 @@ impl EngineWorld {
         }
     }
 
-    pub(super) fn player_formation(&self, player: i16) -> crate::formations::FormationDefinition {
+    /// The formations `player` sent, else the engine's built-in ones. The `form` tag only holds
+    /// what a player broadcasts: scripted orders never use it, whatever tag a plugin brings.
+    pub(crate) fn player_formation(&self, player: i16) -> crate::formations::FormationDefinition {
         self.player_formations
             .iter()
             .find(|(p, _)| *p == player && player != -1)
-            .map_or(self.formation_definition, |(_, d)| *d)
+            .map_or(
+                crate::formations::FormationDefinition::STATIC_DEFAULT,
+                |(_, d)| *d,
+            )
     }
 
     pub fn attack_location_command(
