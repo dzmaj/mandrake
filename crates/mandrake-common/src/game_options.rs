@@ -46,6 +46,9 @@ pub const COOPERATIVE_TEAM: u32 = 0x80_0000;
 pub const GAMEPLAY_1_5_1_GAME: u32 = 0x100_0000;
 /// Build numbers decide the gameplay version within a release.
 pub const BUILD_VERSIONS: u32 = 0x2000_0000;
+/// Set by the map load once it loads a monster that leads others; their experience counts for
+/// those who follow.
+pub const LEADERS: u32 = 0x4000_0000;
 
 /// The high half's bit of `bit`, for a `u16` holding the high half of the options word.
 pub const fn high(bit: u32) -> u16 {

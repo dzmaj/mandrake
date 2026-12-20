@@ -1337,6 +1337,9 @@ impl MarkerContext<'_> {
             def.name_count = n as i16;
         }
         self.equalize_monster_collection(world, mons, &data)?;
+        if def.flags & 0x800_0000 != 0 {
+            world.game_options |= mandrake_common::game_options::LEADERS;
+        }
         world.monster_definitions.push(def);
         let i = world.monster_definitions.len() - 1;
         self.monster_def_index.insert(mons, i);

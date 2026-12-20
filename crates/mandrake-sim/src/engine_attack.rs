@@ -242,7 +242,7 @@ impl EngineWorld {
                 c
             };
         }
-        if self.game_options & 0x4000_0000 != 0 && f & 0x400_0000 != 0 {
+        if self.game_options & mandrake_common::game_options::LEADERS != 0 && f & 0x400_0000 != 0 {
             xp += self.leaders_experience(i);
         }
         if f & 0x10_0000 != 0 {

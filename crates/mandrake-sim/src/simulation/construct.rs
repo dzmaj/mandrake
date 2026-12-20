@@ -267,7 +267,6 @@ impl Simulation {
             self.engine_sites.add(*site, *n);
         }
         let mut world = load.world;
-        world.game_options = options.option_flags;
         for mut p in std::mem::take(&mut world.projectile_records) {
             self.combat.next_projectile_id += 1;
             p.id = self.combat.next_projectile_id;

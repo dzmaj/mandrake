@@ -92,6 +92,10 @@ fn synthetic_mesh_bytes() -> Vec<u8> {
 }
 
 fn synthetic_deathmatch_sim() -> (Simulation, usize, i16, u32) {
+    synthetic_deathmatch_sim_of(0)
+}
+
+fn synthetic_deathmatch_sim_of(mons_flags: u32) -> (Simulation, usize, i16, u32) {
     let mut tags_map = HashMap::new();
 
     let mut unit = vec![0u8; 16];
@@ -115,6 +119,7 @@ fn synthetic_deathmatch_sim() -> (Simulation, usize, i16, u32) {
     tags_map.insert((*b"obje", OBJE), obje);
 
     let mut mons = vec![0u8; 0x224];
+    mons[0x00..0x04].copy_from_slice(&mons_flags.to_be_bytes());
     mons[0x04..0x08].copy_from_slice(&COLL.0);
     mons[0x08..0x0a].copy_from_slice(&0i16.to_be_bytes());
     mons[0x0a..0x0c].copy_from_slice(&0i16.to_be_bytes());
@@ -205,6 +210,16 @@ fn insert_synthetic_detonate_at_creation_projectile(
     let flight = FlightDefinition::new(&proj, ObjectPhysics::default(), Default::default());
     sim.engine.catalog.flights.insert(tag_id, Arc::new(flight));
     sim.engine.catalog.projectiles.insert(tag_id, proj);
+}
+
+#[test]
+fn a_loaded_leader_turns_on_leaders_experience() {
+    let leaders = |mons_flags| {
+        let (sim, ..) = synthetic_deathmatch_sim_of(mons_flags);
+        sim.engine.game_options & mandrake_common::game_options::LEADERS != 0
+    };
+    assert!(leaders(0x800_0000));
+    assert!(!leaders(0));
 }
 
 #[test]
