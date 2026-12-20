@@ -474,9 +474,16 @@ impl crate::engine_rng::EngineWorld {
     }
 
     fn set_order_source(&mut self, i: usize, source: i16) {
+        self.pending_order_sources.retain(|&(m, _)| m != i);
         if let Some(Some(mv)) = self.movers.get_mut(i) {
             mv.action = source;
+            return;
         }
+        // The map's first actions run before any mover is built.
+        for o in self.pending_orders.iter_mut().filter(|o| o.monster == i) {
+            o.action = source;
+        }
+        self.pending_order_sources.push((i, source));
     }
 
     pub(crate) fn share_targets(
@@ -655,6 +662,15 @@ impl crate::engine_rng::EngineWorld {
     }
 
     pub(crate) fn apply_pending_orders(&mut self) -> Result<(), Unmodelled> {
+        let movers = &mut self.movers;
+        self.pending_order_sources
+            .retain(|&(m, source)| match movers.get_mut(m) {
+                Some(Some(mv)) => {
+                    mv.action = source;
+                    false
+                }
+                _ => true,
+            });
         let orders = std::mem::take(&mut self.pending_orders);
         let mut r = Ok(());
         for o in orders {
@@ -2171,6 +2187,31 @@ mod tests {
         assert_eq!(t0, 1, "the enemy in the next cell");
         for mode in [4, 7, -1] {
             assert_eq!(w.find_target(0, mode, &own).unwrap(), t0, "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn a_map_order_given_before_the_mover_is_built_keeps_its_source() {
+        let mut w = crate::collide::tests::world((10_000, 10_000), (20_000, 20_000));
+        w.movers.clear();
+        w.movers.resize_with(w.monsters.len(), || None);
+        w.pending_orders.push(crate::map_actions::MovementOrder {
+            monster: 0,
+            waypoints: vec![(11_000, 10_000)],
+            flags: 0,
+            facing: 0,
+            action: -2,
+        });
+        assert_eq!(w.filter_command_monsters(&[0, 1], 105, -1), vec![0, 1]);
+        assert_eq!(w.pending_orders[0].action, 105);
+
+        w.pending_orders.clear();
+        for mv in &mut w.movers {
+            *mv = Some(crate::collide::tests::mover((10_000, 10_000), (0, 0)));
+        }
+        w.apply_pending_orders().unwrap();
+        for mv in &w.movers {
+            assert_eq!(mv.as_ref().unwrap().action, 105);
         }
     }
 
