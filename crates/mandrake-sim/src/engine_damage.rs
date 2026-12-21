@@ -825,6 +825,7 @@ impl WorldHooks<'_, '_> {
                     ));
                 };
                 mv.set_mode(MoveMode::Paralyzed, ModeState::Value(0x17), self)?;
+                self.world.statistics.note(|| format!("P {v}"));
                 mode = 14;
             }
             if f58 & 2 != 0 {
@@ -1266,6 +1267,7 @@ impl EngineWorld {
         }
         let mut actions = self.map_actions.take();
         let time = self.current_time;
+        self.statistics.note_hit(info.unit, definition, info.point);
         let r = {
             let mut host = crate::engine_attack::NoHost;
             let mut hooks = WorldHooks {
@@ -1278,6 +1280,7 @@ impl EngineWorld {
             };
             hooks.cause_damage(mv.as_mut(), damage, &mut info)
         };
+        self.statistics.note(|| "h".into());
         self.active_mover_monster = prev_active;
         if r.is_ok() {
             let r_kill = self.finish_engine_monster_hit(
@@ -1329,6 +1332,7 @@ impl EngineWorld {
         }
         let mut actions = self.map_actions.take();
         let time = self.current_time;
+        self.statistics.note_hit(info.unit, definition, info.point);
         let r = {
             let mut host = crate::engine_attack::NoHost;
             let mut hooks = WorldHooks {
@@ -1341,6 +1345,7 @@ impl EngineWorld {
             };
             hooks.accelerate_monster(mv.as_mut(), damage, &mut info)
         };
+        self.statistics.note(|| "h".into());
         self.active_mover_monster = prev_active;
         if r.is_ok() {
             let r_kill = self.finish_engine_monster_hit(

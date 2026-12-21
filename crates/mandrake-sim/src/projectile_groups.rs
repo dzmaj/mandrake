@@ -1324,6 +1324,12 @@ pub(crate) fn detonate_engine_record_at(
     } else {
         r < threshold || (crate::combat::MINIMUM_GAMEPLAY_VERSION > 0x70d && threshold > 0xfffe)
     };
+    if damage.damage_type != -1 && damage.radius_lower_bound > 0 {
+        let what = if replaced { 'Z' } else { 'E' };
+        world
+            .statistics
+            .note(|| crate::statistics::projectile_line(what, p));
+    }
     if replaced {
         replace_engine_record(world, rng, index, group_0, projectile_5c, raw_90)?;
         delete_engine_record(world, index);

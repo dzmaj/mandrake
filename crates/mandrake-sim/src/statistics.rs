@@ -520,6 +520,27 @@ impl Statistics {
         self.monster_unit.get(monster).copied().unwrap_or(-1)
     }
 
+    /// Adds a line to the trace, if one is kept.
+    pub(crate) fn note(&mut self, line: impl FnOnce() -> String) {
+        if let Some(t) = self.trace.as_mut() {
+            t.push(format!("{} {}", self.clock, line()));
+        }
+    }
+
+    /// Notes a projectile's hit on a monster, as `clock H unit definition x y z`. It holds up to the
+    /// next `h`.
+    pub(crate) fn note_hit(
+        &mut self,
+        unit: UnitRef,
+        definition: mandrake_common::FourCC,
+        [x, y, z]: [i32; 3],
+    ) {
+        self.note(|| {
+            let definition = u32::from_be_bytes(definition.0);
+            format!("H {} {definition} {x} {y} {z}", unit.0)
+        });
+    }
+
     pub fn adjust_unit_statistics(&mut self, unit: i16, count: i32, hit_points: i32) {
         if let Some(t) = self.trace.as_mut() {
             t.push(format!("{} U {unit} {count} {hit_points}", self.clock));
@@ -1921,6 +1942,32 @@ impl StatisticsView<'_> {
             })
             .collect()
     }
+}
+
+impl crate::engine_rng::EngineWorld {
+    /// Notes what became of a projectile that damages an area, as
+    /// `clock what unit definition x y z id moves woken`: `E` it detonated, `Z` it failed to by its
+    /// chance and became another, `B` it bounced, `D` it came to rest. `moves` is how long it flew. A
+    /// `woken` one lay there and something moved it.
+    pub(crate) fn note_projectile(&mut self, what: char, p: &crate::projectiles::FlightProjectile) {
+        if self.statistics.trace.is_none() {
+            return;
+        }
+        let proj = self.catalog.projectiles.get(&p.definition);
+        if proj.is_some_and(|d| d.damage.damage_type != -1 && d.damage.radius_lower_bound > 0) {
+            self.statistics.note(|| projectile_line(what, p));
+        }
+    }
+}
+
+pub(crate) fn projectile_line(what: char, p: &crate::projectiles::FlightProjectile) -> String {
+    let definition = u32::from_be_bytes(p.definition.0);
+    let [x, y, z] = [p.object.x, p.object.y, p.object.z];
+    let woken = u8::from(p.woken);
+    format!(
+        "{what} {} {definition} {x} {y} {z} {} {} {woken}",
+        p.record_0a.0, p.id, p.moves
+    )
 }
 
 #[cfg(test)]

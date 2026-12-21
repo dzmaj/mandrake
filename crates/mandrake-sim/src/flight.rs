@@ -1308,6 +1308,8 @@ impl Simulation {
                         continue;
                     }
                     Ok(FlightStep::Rebounded { sound }) => {
+                        self.engine
+                            .note_projectile('B', &self.combat.flight.flights[at]);
                         let ev = self.rebound_event(&self.combat.flight.flights[at], sound, tick);
                         self.combat.events.push(ev);
                         if became_solid {
@@ -1329,6 +1331,7 @@ impl Simulation {
                         );
                         match other {
                             Ok(FlightStep::Dormant { sound }) => {
+                                self.engine.note_projectile('D', &p);
                                 if sound.is_some() {
                                     self.combat.events.push(self.rebound_event(&p, sound, tick));
                                 }
@@ -1494,10 +1497,12 @@ impl Simulation {
             match step {
                 Ok(FlightStep::Flying) => self.combat.flight.flights.insert(at, p),
                 Ok(FlightStep::Rebounded { sound }) => {
+                    self.engine.note_projectile('B', &p);
                     self.combat.events.push(self.rebound_event(&p, sound, tick));
                     self.combat.flight.flights.insert(at, p);
                 }
                 Ok(FlightStep::Dormant { sound }) => {
+                    self.engine.note_projectile('D', &p);
                     if sound.is_some() {
                         self.combat.events.push(self.rebound_event(&p, sound, tick));
                     }
@@ -1867,9 +1872,11 @@ impl Simulation {
         self.engine_sites.add(FREQUENCY_DRAW_SITE, 1);
         crate::engine_rng::log_draw(FREQUENCY_DRAW_SITE, self.rng.state);
         if frequency_corrected(&mut self.rng, proj.impact_frequency, 0x6b8) {
+            self.engine.note_projectile('Z', p);
             self.replace_record(p, tick)?;
             return Ok(false);
         }
+        self.engine.note_projectile('E', p);
         p.record_flags |= 1;
         if p.record_flags & 2 == 0 && p.object.above_ground <= 0x5ff && proj.stain_sequence != -1 {
             let collection = proj.collection.unwrap_or(FourCC::new([0xff; 4]));
@@ -2357,9 +2364,13 @@ impl Simulation {
             info.flags = 2;
         }
         let hp_before = world.monsters[v].object.vitality;
+        self.engine
+            .statistics
+            .note_hit(info.unit, p.definition, info.point);
         self.in_engine_stage(time, actions, v, |h, mv| {
             h.cause_damage(mv, damage, &mut info)
         })?;
+        self.engine.statistics.note(|| "h".into());
         self.record_engine_hit_result(
             (tick, time),
             actions,
@@ -2388,9 +2399,13 @@ impl Simulation {
         let mut actions = self.engine.map_actions.take();
         let r = (|| {
             let hp_before = self.engine.monsters[v].object.vitality;
+            self.engine
+                .statistics
+                .note_hit(hit.unit, definition, hit.point);
             self.in_engine_stage(time, &mut actions, v, |h, mv| {
                 h.accelerate_monster(mv, damage, &mut hit)
             })?;
+            self.engine.statistics.note(|| "h".into());
             self.record_engine_hit_result(
                 (tick, time),
                 &mut actions,
