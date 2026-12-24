@@ -18,6 +18,7 @@ use mandrake_net::m3::M3_HOST_OBSERVER;
 use mandrake_net::metaserver::client::{
     ClientPhase, LoginConfig, MetaserverClient, MetaserverEvent,
 };
+use mandrake_net::metaserver::declaration::{ClientDeclaration, ClientKind};
 use mandrake_net::metaserver::wire::{
     DEFAULT_LOGIN_PORT, MetaserverPlayerData, verb as metaserver_verb,
 };
@@ -60,6 +61,7 @@ pub const DEFAULT_TEAM_NAME: &str = "Bots";
 
 const LOBBY_POLL: Duration = Duration::from_millis(5);
 const METASERVER_POLL: Duration = Duration::from_millis(10);
+const PRESENCE_POLL: Duration = Duration::from_millis(50);
 const SECONDARY_START_WAIT: Duration = Duration::from_millis(250);
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -109,7 +111,9 @@ Target & Network:
   --password <STRING>         Lobby password (fallback: MANDRAKE_BOT_PASSWORD)
   --metaserver-join           Use metaserver / reverse-connect join framing (no UDP greeting)
   --metaserver <HOST:PORT>    Resolve game host/proxy via metaserver (implies --metaserver-join)
-  --meta-login <USER>         Metaserver login username (empty for guest)
+  --meta-login <USER[,USER]>  Metaserver login (empty for guest); one per seat, comma-separated,
+                              so each seat stays in the room as its own player. All share
+                              --meta-password. With several, --count defaults to their number
   --meta-password <PASS>      Metaserver password (fallback: MANDRAKE_META_PASSWORD)
   --meta-room <I16>           Metaserver room ID (default: first room)
   --meta-game-id <U32>        Metaserver game ID to join
@@ -118,7 +122,7 @@ Target & Network:
   --user-id <U32>             Metaserver account ID in PlayerData (default: 0)
 
 Bot Configuration:
-  --count <N>                 Number of bot seats, 1..=15 (default: 1)
+  --count <N>                 Number of bot seats, 1..=15 (default: 1, or one per --meta-login)
   --difficulty <easy|normal|hard>
                               Tactical AI difficulty (default: normal)
   --team | --ffa              Shared bot team or free-for-all (default: --ffa)
@@ -188,12 +192,30 @@ impl BotOutcome {
 pub struct MetaserverLookup {
     pub host: String,
     pub port: u16,
-    pub login: String,
+    /// The accounts the seats log in as, in seat order: one each, so that each seat is its own
+    /// player in the room and in the game's result. Empty for a guest; a single login is shared
+    /// by every seat, which a room keeps logged in only once.
+    pub logins: Vec<String>,
     pub password: String,
     pub room_id: Option<i16>,
     pub game_id: Option<u32>,
     pub game_name: Option<String>,
     pub timeout: Duration,
+}
+
+impl MetaserverLookup {
+    /// The account seat `seat` logs in as: its own, or the shared one; "" for a guest.
+    pub fn login_for(&self, seat: usize) -> &str {
+        self.logins
+            .get(seat)
+            .or(self.logins.first())
+            .map_or("", String::as_str)
+    }
+
+    /// How many room logins the seats need: one per account, at most one per seat.
+    pub fn presences_for(&self, seats: usize) -> usize {
+        self.logins.len().clamp(1, seats.max(1))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,7 +291,8 @@ pub fn parse_cli_args_with_env(
     let mut cfg = BotClientConfig::default();
     let mut password_set = false;
     let mut meta_addr: Option<String> = None;
-    let mut meta_login = String::new();
+    let mut meta_logins: Vec<String> = Vec::new();
+    let mut count_set = false;
     let mut meta_password = String::new();
     let mut meta_password_set = false;
     let mut meta_room: Option<i16> = None;
@@ -309,7 +332,11 @@ pub fn parse_cli_args_with_env(
                 meta_addr = Some(next_val(&mut i, "--metaserver")?);
             }
             "--meta-login" => {
-                meta_login = next_val(&mut i, "--meta-login")?;
+                meta_logins = next_val(&mut i, "--meta-login")?
+                    .split(',')
+                    .map(|l| l.trim().to_owned())
+                    .filter(|l| !l.is_empty())
+                    .collect();
             }
             "--meta-password" => {
                 meta_password = next_val(&mut i, "--meta-password")?;
@@ -361,6 +388,7 @@ pub fn parse_cli_args_with_env(
                     ));
                 }
                 cfg.count = n;
+                count_set = true;
             }
             "--difficulty" => {
                 let raw = next_val(&mut i, "--difficulty")?;
@@ -447,11 +475,28 @@ pub fn parse_cli_args_with_env(
                 "--metaserver requires --meta-game-id <U32> or --meta-game-name <STR>".to_owned(),
             );
         }
+        if meta_logins.len() > MAX_BOT_SEATS {
+            return Err(format!(
+                "--meta-login names {} accounts; at most {MAX_BOT_SEATS} seats",
+                meta_logins.len()
+            ));
+        }
+        if meta_logins.len() > 1 {
+            if !count_set {
+                cfg.count = meta_logins.len();
+            } else if cfg.count > meta_logins.len() {
+                return Err(format!(
+                    "--count {} needs as many --meta-login accounts, got {}: a room keeps an account logged in only once",
+                    cfg.count,
+                    meta_logins.len()
+                ));
+            }
+        }
         cfg.metaserver_join = true;
         cfg.metaserver = Some(MetaserverLookup {
             host,
             port,
-            login: meta_login,
+            logins: meta_logins,
             password: meta_password,
             room_id: meta_room,
             game_id: meta_game_id,
@@ -713,14 +758,14 @@ fn read_metaserver_stream(
     }
 }
 
-pub fn resolve_metaserver_target(
-    kind: GameKind,
-    lookup: &MetaserverLookup,
-) -> Result<(SocketAddr, Option<u32>), String> {
-    let started = Instant::now();
-    let deadline = started + lookup.timeout.max(Duration::from_secs(1));
-    let mut stream = connect_tcp_nonblocking(&lookup.host, lookup.port, CONNECT_TIMEOUT)?;
+/// How a bot introduces itself to a room: kind bot, and no room-move feature, since it doesn't
+/// follow the metaserver's room-move packet. Room servers that read the declaration (bagrada's)
+/// tell bots from players by it; others ignore it.
+pub fn bot_declaration() -> ClientDeclaration {
+    ClientDeclaration::new(ClientKind::Bot, 0)
+}
 
+fn room_player_data(kind: GameKind, login: &str) -> MetaserverPlayerData {
     let mut player_data = MetaserverPlayerData::default();
     let (ver, bld) = match kind {
         GameKind::Myth2 => (
@@ -732,23 +777,45 @@ pub fn resolve_metaserver_target(
     };
     player_data.version = ver;
     player_data.build = bld;
-    player_data.name = if lookup.login.is_empty() {
+    player_data.name = if login.is_empty() {
         b"Bot".to_vec()
     } else {
-        lookup.login.as_bytes().to_vec()
+        login.as_bytes().to_vec()
     };
+    player_data
+}
+
+/// A logged-in metaserver room connection, and the game it found if it was asked to find one.
+struct RoomLogin {
+    client: MetaserverClient,
+    stream: TcpStream,
+    started: Instant,
+    target: Option<SocketAddr>,
+}
+
+/// Logs `login` in (guest when empty) and enters the lookup's room; with `find_game`, waits too
+/// for the lookup's game to be listed.
+fn enter_room(
+    kind: GameKind,
+    lookup: &MetaserverLookup,
+    login: &str,
+    find_game: bool,
+) -> Result<RoomLogin, String> {
+    let started = Instant::now();
+    let deadline = started + lookup.timeout.max(Duration::from_secs(1));
+    let mut stream = connect_tcp_nonblocking(&lookup.host, lookup.port, CONNECT_TIMEOUT)?;
 
     let login_cfg = LoginConfig {
         login_host: lookup.host.clone(),
         login_port: lookup.port,
-        login: lookup.login.as_bytes().to_vec(),
+        login: login.as_bytes().to_vec(),
         password: lookup.password.as_bytes().to_vec(),
-        guest: lookup.login.is_empty(),
+        guest: login.is_empty(),
         update_appearance: false,
-        player_data,
+        player_data: room_player_data(kind, login),
         language: 0,
         game_kind: kind,
-        declaration: None,
+        declaration: Some(bot_declaration()),
     };
 
     let mut client = MetaserverClient::new(login_cfg, 0);
@@ -758,7 +825,11 @@ pub fn resolve_metaserver_target(
     loop {
         if Instant::now() >= deadline {
             let _ = stream.shutdown(Shutdown::Both);
-            return Err("timed out resolving game on metaserver".to_owned());
+            return Err(if room_entered {
+                "timed out resolving game on metaserver".to_owned()
+            } else {
+                format!("timed out entering the metaserver room as {login:?}")
+            });
         }
         let now_ms = started.elapsed().as_millis() as u64;
         if let Err(e) = flush_metaserver_stream(&mut client, &mut stream) {
@@ -798,14 +869,24 @@ pub fn resolve_metaserver_target(
                     return Err(format!("metaserver protocol error: {err}"));
                 }
                 MetaserverEvent::Disconnected => {
-                    return Err(
+                    return Err(if room_entered {
                         "disconnected from metaserver before finding target game".to_owned()
-                    );
+                    } else {
+                        format!("disconnected from metaserver logging in as {login:?}")
+                    });
                 }
                 _ => {}
             }
         }
 
+        if room_entered && !find_game {
+            return Ok(RoomLogin {
+                client,
+                stream,
+                started,
+                target: None,
+            });
+        }
         if room_entered {
             for entry in client.games().values() {
                 if u16::from(entry.aux.verb) == metaserver_verb::DELETE {
@@ -828,13 +909,16 @@ pub fn resolve_metaserver_target(
                         ));
                     }
                     let addr = SocketAddr::from((ip, port));
-                    let user_id = client.user_id();
-                    let _ = stream.shutdown(Shutdown::Both);
                     info!(
                         "bot-client: resolved metaserver game {} to {}",
                         entry.aux.game_id, addr
                     );
-                    return Ok((addr, user_id));
+                    return Ok(RoomLogin {
+                        client,
+                        stream,
+                        started,
+                        target: Some(addr),
+                    });
                 }
             }
         }
@@ -844,6 +928,135 @@ pub fn resolve_metaserver_target(
         }
 
         std::thread::sleep(METASERVER_POLL);
+    }
+}
+
+/// Finds the lookup's game on the metaserver as its first login, then logs out: the game's
+/// address and the login's user id.
+pub fn resolve_metaserver_target(
+    kind: GameKind,
+    lookup: &MetaserverLookup,
+) -> Result<(SocketAddr, Option<u32>), String> {
+    let login = enter_room(kind, lookup, lookup.login_for(0), true)?;
+    let _ = login.stream.shutdown(Shutdown::Both);
+    let addr = login
+        .target
+        .expect("enter_room with find_game returns the game");
+    Ok((addr, login.client.user_id()))
+}
+
+enum PresenceCmd {
+    InGame(bool),
+}
+
+/// A bot account's place in the metaserver room, kept for as long as the bot plays. A room
+/// server records a game's players from the accounts in its room when the host reports them,
+/// so a bot that logged out before joining would leave no result. The connection is pumped on
+/// its own thread; dropping the presence logs out.
+pub struct RoomPresence {
+    login: String,
+    user_id: Option<u32>,
+    target: Option<SocketAddr>,
+    cmds: Option<std::sync::mpsc::Sender<PresenceCmd>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RoomPresence {
+    /// Logs `login` in to the lookup's room and keeps it there; with `find_game`, also finds the
+    /// lookup's game, whose address `target` then gives.
+    pub fn start(
+        kind: GameKind,
+        lookup: &MetaserverLookup,
+        login: &str,
+        find_game: bool,
+    ) -> Result<Self, String> {
+        let room = enter_room(kind, lookup, login, find_game)?;
+        let user_id = room.client.user_id();
+        let target = room.target;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let name = login.to_owned();
+        let thread = std::thread::Builder::new()
+            .name(format!("bot-presence-{login}"))
+            .spawn(move || keep_presence(room, rx, &name))
+            .map_err(|e| format!("spawn metaserver presence thread: {e}"))?;
+        info!("bot-client: {login:?} is in the metaserver room as user {user_id:?}");
+        Ok(Self {
+            login: login.to_owned(),
+            user_id,
+            target,
+            cmds: Some(tx),
+            thread: Some(thread),
+        })
+    }
+
+    pub fn user_id(&self) -> Option<u32> {
+        self.user_id
+    }
+
+    pub fn target(&self) -> Option<SocketAddr> {
+        self.target
+    }
+
+    /// Shows the account in a game, or out of one, in the room's player list.
+    pub fn set_in_game(&self, in_game: bool) {
+        if let Some(tx) = &self.cmds {
+            let _ = tx.send(PresenceCmd::InGame(in_game));
+        }
+    }
+
+    /// Whether the room connection is still up.
+    pub fn is_connected(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+}
+
+impl Drop for RoomPresence {
+    fn drop(&mut self) {
+        self.cmds.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        info!("bot-client: {:?} left the metaserver room", self.login);
+    }
+}
+
+fn keep_presence(mut room: RoomLogin, cmds: std::sync::mpsc::Receiver<PresenceCmd>, login: &str) {
+    use std::sync::mpsc::RecvTimeoutError;
+    loop {
+        let now_ms = room.started.elapsed().as_millis() as u64;
+        match cmds.recv_timeout(PRESENCE_POLL) {
+            Ok(PresenceCmd::InGame(in_game)) => {
+                room.client.set_in_game(in_game, now_ms);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                room.client.logout(now_ms);
+                let _ = flush_metaserver_stream(&mut room.client, &mut room.stream);
+                let _ = room.stream.shutdown(Shutdown::Both);
+                return;
+            }
+        }
+        if let Err(e) = flush_metaserver_stream(&mut room.client, &mut room.stream) {
+            warn!("bot-client: {login:?} lost the metaserver room: {e}");
+            return;
+        }
+        let eof = match read_metaserver_stream(&mut room.client, &mut room.stream) {
+            Ok(eof) => eof,
+            Err(e) => {
+                warn!("bot-client: {login:?} lost the metaserver room: {e}");
+                return;
+            }
+        };
+        for event in room.client.poll(now_ms) {
+            if matches!(event, MetaserverEvent::Disconnected) {
+                warn!("bot-client: {login:?} was disconnected from the metaserver room");
+                return;
+            }
+        }
+        if eof {
+            warn!("bot-client: the metaserver closed {login:?}'s room connection");
+            return;
+        }
     }
 }
 
@@ -1112,7 +1325,8 @@ struct LobbyContext<'a> {
     config: &'a BotClientConfig,
     game_dir: &'a Path,
     addr: SocketAddr,
-    effective_user_id: u32,
+    /// The account id each seat joins as, by seat index.
+    seat_user_ids: &'a [u32],
     clock: Instant,
 }
 
@@ -1126,7 +1340,6 @@ fn run_lobby(
     let config = ctx.config;
     let game_dir = ctx.game_dir;
     let addr = ctx.addr;
-    let effective_user_id = ctx.effective_user_id;
     let clock = ctx.clock;
     let lobby_entered = Instant::now();
     let mut no_humans_since: Option<Instant> = None;
@@ -1340,7 +1553,7 @@ fn run_lobby(
                         config,
                         addr,
                         seat_index,
-                        effective_user_id,
+                        ctx.seat_user_ids.get(seat_index).copied().unwrap_or(0),
                         clock.elapsed().as_millis() as u64,
                     ) {
                         Ok(seat) => seats.push(seat),
@@ -2311,16 +2524,23 @@ pub fn run(config: BotClientConfig) -> BotOutcome {
         }
     };
 
-    let (target_addr, meta_user_id) = if let Some(lookup) = &config.metaserver {
-        match resolve_metaserver_target(config.game_kind, lookup) {
-            Ok(res) => res,
-            Err(err) => {
-                return BotOutcome::new(BotExitCode::NetworkError, err, 0, 0, Vec::new());
+    // Each account stays logged in to the room while the bot plays (RoomPresence).
+    let mut presences: Vec<RoomPresence> = Vec::new();
+    let target_addr = if let Some(lookup) = &config.metaserver {
+        for seat in 0..lookup.presences_for(config.count) {
+            match RoomPresence::start(config.game_kind, lookup, lookup.login_for(seat), seat == 0) {
+                Ok(p) => presences.push(p),
+                Err(err) => {
+                    return BotOutcome::new(BotExitCode::NetworkError, err, 0, 0, Vec::new());
+                }
             }
         }
+        presences[0]
+            .target()
+            .expect("the first presence finds the game")
     } else if let Some(target) = &config.target {
         match resolve_socket_addr(target) {
-            Ok(addr) => (addr, None),
+            Ok(addr) => addr,
             Err(err) => {
                 return BotOutcome::new(BotExitCode::NetworkError, err, 0, 0, Vec::new());
             }
@@ -2335,14 +2555,21 @@ pub fn run(config: BotClientConfig) -> BotOutcome {
         );
     };
 
-    let effective_user_id = if config.user_id != 0 {
-        config.user_id
-    } else {
-        meta_user_id.unwrap_or(0)
-    };
+    let seat_user_ids: Vec<u32> = (0..config.count)
+        .map(|seat| {
+            if config.user_id != 0 {
+                return config.user_id;
+            }
+            presences
+                .get(seat)
+                .or(presences.first())
+                .and_then(RoomPresence::user_id)
+                .unwrap_or(0)
+        })
+        .collect();
 
     let clock = Instant::now();
-    let primary = match BotSeat::connect(&config, target_addr, 0, effective_user_id, 0) {
+    let primary = match BotSeat::connect(&config, target_addr, 0, seat_user_ids[0], 0) {
         Ok(seat) => seat,
         Err(err) => {
             return BotOutcome::new(
@@ -2365,7 +2592,7 @@ pub fn run(config: BotClientConfig) -> BotOutcome {
         config: &config,
         game_dir: prepared_dir.path(),
         addr: target_addr,
-        effective_user_id,
+        seat_user_ids: &seat_user_ids,
         clock,
     };
 
@@ -2380,6 +2607,9 @@ pub fn run(config: BotClientConfig) -> BotOutcome {
             LobbyStepResult::Exit(outcome) => return outcome,
             LobbyStepResult::Start { vets } => {
                 let next_game_num = games_played + 1;
+                for p in &presences {
+                    p.set_in_game(true);
+                }
                 let match_outcome = match config.game_kind {
                     GameKind::Myth2 => play_myth2(
                         &config,
@@ -2405,6 +2635,14 @@ pub fn run(config: BotClientConfig) -> BotOutcome {
                         next_game_num,
                     ),
                 };
+                for p in &presences {
+                    p.set_in_game(false);
+                    if !p.is_connected() {
+                        warn!(
+                            "bot-client: an account lost its metaserver room; its seat's result won't be recorded"
+                        );
+                    }
+                }
                 if let Some(f) = match_outcome.film {
                     films.push(f);
                 }

@@ -226,7 +226,7 @@ fn cli_parsing_defaults_flags_env_and_validation() {
     let meta = cfg.metaserver.expect("metaserver lookup");
     assert_eq!(meta.host, "meta.example");
     assert_eq!(meta.port, 6321);
-    assert_eq!(meta.login, "botacct");
+    assert_eq!(meta.logins, vec!["botacct".to_owned()]);
     assert_eq!(meta.password, "env_meta_pw");
     assert_eq!(meta.room_id, Some(1));
     assert_eq!(meta.game_name.as_deref(), Some("Open Match"));
@@ -685,7 +685,7 @@ fn metaserver_discovery_resolves_listed_game_and_joins() {
     let lookup_by_id = MetaserverLookup {
         host: login_addr.ip().to_string(),
         port: login_addr.port(),
-        login: "BotUser".to_owned(),
+        logins: vec!["BotUser".to_owned()],
         password: "botpw".to_owned(),
         room_id: Some(room_id),
         game_id: Some(advertised_game_id),
@@ -703,7 +703,7 @@ fn metaserver_discovery_resolves_listed_game_and_joins() {
         metaserver: Some(MetaserverLookup {
             host: login_addr.ip().to_string(),
             port: login_addr.port(),
-            login: "BotUser".to_owned(),
+            logins: vec!["BotUser".to_owned()],
             password: "botpw".to_owned(),
             room_id: Some(room_id),
             game_id: None,
@@ -727,6 +727,26 @@ fn metaserver_discovery_resolves_listed_game_and_joins() {
     assert!(
         joined,
         "bot should resolve game via metaserver and ready up"
+    );
+
+    // The bot's account stays in the room while it plays: a room server records a game's
+    // players from the accounts in its room.
+    let in_room = {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            host_meta.poll();
+            if host_meta.client.players().contains_key(&202) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert!(
+        in_room,
+        "the bot's account should stay in the metaserver room"
     );
 
     let bot_id = host
@@ -916,4 +936,80 @@ fn bot_does_not_claim_owner_on_dedicated_server() {
     let outcome = bot_thread.join().expect("bot thread");
     assert_eq!(outcome.exit_code, BotExitCode::Ok, "outcome: {outcome:?}");
     host.leave();
+}
+
+#[test]
+fn bot_declares_itself_in_room_player_data() {
+    // The 12 bytes at 0x1a of the room player data, as bagrada's room server reads them
+    // (myth-metaserver-go/room/client.go): "mdrk", layout 1, kind 2 (bot), no features, version.
+    let mut raw = MetaserverPlayerData::default().to_bytes();
+    mandrake_server::bot_client::bot_declaration().stamp(&mut raw);
+    let bytes = raw[0x1a..0x26].to_vec();
+    let mut v = env!("CARGO_PKG_VERSION")
+        .split('.')
+        .map(|p| p.parse::<u16>().unwrap());
+    let (major, minor, patch) = (v.next().unwrap(), v.next().unwrap(), v.next().unwrap());
+    let mut want = b"mdrk".to_vec();
+    want.extend_from_slice(&[1, 2, 0, 0, major as u8, minor as u8]);
+    want.extend_from_slice(&patch.to_be_bytes());
+    assert_eq!(bytes, want);
+    // Golden vector for 0.8.1, shared with the room server's parser test.
+    if env!("CARGO_PKG_VERSION") == "0.8.1" {
+        assert_eq!(
+            bytes,
+            [
+                0x6d, 0x64, 0x72, 0x6b, 0x01, 0x02, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01
+            ]
+        );
+    }
+}
+
+#[test]
+fn one_metaserver_account_per_seat() {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let base = [
+        "--metaserver",
+        "meta.example",
+        "--meta-game-name",
+        "Open Match",
+    ];
+
+    let mut args = s(&base);
+    args.extend(s(&["--meta-login", "bot-a, bot-b,bot-c"]));
+    let CliParseResult::Run(cfg) = parse_cli_args_with_env(&args, None, Some("pw")).unwrap() else {
+        panic!("expected run");
+    };
+    assert_eq!(cfg.count, 3, "count defaults to one seat per account");
+    let meta = cfg.metaserver.as_ref().unwrap();
+    assert_eq!(meta.logins, s(&["bot-a", "bot-b", "bot-c"]));
+    assert_eq!(meta.login_for(1), "bot-b");
+    assert_eq!(meta.presences_for(cfg.count), 3);
+
+    let mut args = s(&base);
+    args.extend(s(&["--meta-login", "bot-a,bot-b", "--count", "1"]));
+    let CliParseResult::Run(cfg) = parse_cli_args_with_env(&args, None, Some("pw")).unwrap() else {
+        panic!("expected run");
+    };
+    assert_eq!(cfg.metaserver.as_ref().unwrap().presences_for(cfg.count), 1);
+
+    let mut args = s(&base);
+    args.extend(s(&["--meta-login", "bot-a,bot-b", "--count", "3"]));
+    let err = parse_cli_args_with_env(&args, None, Some("pw")).unwrap_err();
+    assert!(err.contains("--count 3"), "{err}");
+
+    // One shared account keeps the old behaviour: every seat joins as it, logged in once.
+    let mut args = s(&base);
+    args.extend(s(&["--meta-login", "bot-a", "--count", "2"]));
+    let CliParseResult::Run(cfg) = parse_cli_args_with_env(&args, None, Some("pw")).unwrap() else {
+        panic!("expected run");
+    };
+    let meta = cfg.metaserver.as_ref().unwrap();
+    assert_eq!(meta.login_for(1), "bot-a");
+    assert_eq!(meta.presences_for(cfg.count), 1);
+
+    // A guest.
+    let CliParseResult::Run(cfg) = parse_cli_args_with_env(&s(&base), None, None).unwrap() else {
+        panic!("expected run");
+    };
+    assert_eq!(cfg.metaserver.as_ref().unwrap().login_for(0), "");
 }
