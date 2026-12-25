@@ -114,6 +114,8 @@ Target & Network:
   --meta-login <USER[,USER]>  Metaserver login (empty for guest); one per seat, comma-separated,
                               so each seat stays in the room as its own player. All share
                               --meta-password. With several, --count defaults to their number
+  --meta-accounts <FILE>      Accounts file in place of --meta-login: per line a login and,
+                              optionally, its own password (keeps passwords off the command line)
   --meta-password <PASS>      Metaserver password (fallback: MANDRAKE_META_PASSWORD)
   --meta-room <I16>           Metaserver room ID (default: first room)
   --meta-game-id <U32>        Metaserver game ID to join
@@ -196,7 +198,11 @@ pub struct MetaserverLookup {
     /// player in the room and in the game's result. Empty for a guest; a single login is shared
     /// by every seat, which a room keeps logged in only once.
     pub logins: Vec<String>,
+    /// The shared password, for accounts without their own.
     pub password: String,
+    /// Each login's own password, by index into `logins` (from `--meta-accounts`); empty, or an
+    /// empty entry, uses `password`.
+    pub passwords: Vec<String>,
     pub room_id: Option<i16>,
     pub game_id: Option<u32>,
     pub game_name: Option<String>,
@@ -210,6 +216,16 @@ impl MetaserverLookup {
             .get(seat)
             .or(self.logins.first())
             .map_or("", String::as_str)
+    }
+
+    /// The password for `login`: its own, or the shared one.
+    pub fn password_for(&self, login: &str) -> &str {
+        self.logins
+            .iter()
+            .position(|l| l == login)
+            .and_then(|i| self.passwords.get(i))
+            .filter(|p| !p.is_empty())
+            .unwrap_or(&self.password)
     }
 
     /// How many room logins the seats need: one per account, at most one per seat.
@@ -292,6 +308,8 @@ pub fn parse_cli_args_with_env(
     let mut password_set = false;
     let mut meta_addr: Option<String> = None;
     let mut meta_logins: Vec<String> = Vec::new();
+    let mut meta_passwords: Vec<String> = Vec::new();
+    let mut meta_accounts: Option<PathBuf> = None;
     let mut count_set = false;
     let mut meta_password = String::new();
     let mut meta_password_set = false;
@@ -337,6 +355,9 @@ pub fn parse_cli_args_with_env(
                     .map(|l| l.trim().to_owned())
                     .filter(|l| !l.is_empty())
                     .collect();
+            }
+            "--meta-accounts" => {
+                meta_accounts = Some(PathBuf::from(next_val(&mut i, "--meta-accounts")?));
             }
             "--meta-password" => {
                 meta_password = next_val(&mut i, "--meta-password")?;
@@ -475,6 +496,20 @@ pub fn parse_cli_args_with_env(
                 "--metaserver requires --meta-game-id <U32> or --meta-game-name <STR>".to_owned(),
             );
         }
+        if let Some(path) = &meta_accounts {
+            if !meta_logins.is_empty() {
+                return Err("give --meta-login or --meta-accounts, not both".to_owned());
+            }
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("read --meta-accounts {}: {e}", path.display()))?;
+            (meta_logins, meta_passwords) = parse_meta_accounts(&text)?;
+            if meta_logins.is_empty() {
+                return Err(format!(
+                    "--meta-accounts {} names no accounts",
+                    path.display()
+                ));
+            }
+        }
         if meta_logins.len() > MAX_BOT_SEATS {
             return Err(format!(
                 "--meta-login names {} accounts; at most {MAX_BOT_SEATS} seats",
@@ -498,6 +533,7 @@ pub fn parse_cli_args_with_env(
             port,
             logins: meta_logins,
             password: meta_password,
+            passwords: meta_passwords,
             room_id: meta_room,
             game_id: meta_game_id,
             game_name: meta_game_name,
@@ -510,6 +546,31 @@ pub fn parse_cli_args_with_env(
     }
 
     Ok(CliParseResult::Run(Box::new(cfg)))
+}
+
+/// Reads an accounts file: a login per line, optionally followed by whitespace and that account's
+/// password. Blank lines and lines starting with `#` are skipped.
+pub fn parse_meta_accounts(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut logins = Vec::new();
+    let mut passwords = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let login = parts.next().unwrap_or_default().to_owned();
+        let password = parts.next().unwrap_or_default().trim().to_owned();
+        if logins.contains(&login) {
+            return Err(format!(
+                "--meta-accounts line {}: {login:?} is listed twice",
+                n + 1
+            ));
+        }
+        logins.push(login);
+        passwords.push(password);
+    }
+    Ok((logins, passwords))
 }
 
 pub struct PreparedGameDir {
@@ -809,7 +870,7 @@ fn enter_room(
         login_host: lookup.host.clone(),
         login_port: lookup.port,
         login: login.as_bytes().to_vec(),
-        password: lookup.password.as_bytes().to_vec(),
+        password: lookup.password_for(login).as_bytes().to_vec(),
         guest: login.is_empty(),
         update_appearance: false,
         player_data: room_player_data(kind, login),

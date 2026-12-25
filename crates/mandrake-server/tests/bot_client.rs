@@ -687,6 +687,7 @@ fn metaserver_discovery_resolves_listed_game_and_joins() {
         port: login_addr.port(),
         logins: vec!["BotUser".to_owned()],
         password: "botpw".to_owned(),
+        passwords: Vec::new(),
         room_id: Some(room_id),
         game_id: Some(advertised_game_id),
         game_name: None,
@@ -705,6 +706,7 @@ fn metaserver_discovery_resolves_listed_game_and_joins() {
             port: login_addr.port(),
             logins: vec!["BotUser".to_owned()],
             password: "botpw".to_owned(),
+            passwords: Vec::new(),
             room_id: Some(room_id),
             game_id: None,
             game_name: Some("Test Lobby".to_owned()),
@@ -1012,4 +1014,43 @@ fn one_metaserver_account_per_seat() {
         panic!("expected run");
     };
     assert_eq!(cfg.metaserver.as_ref().unwrap().login_for(0), "");
+}
+
+#[test]
+fn accounts_file_gives_each_seat_its_own_password() {
+    use mandrake_server::bot_client::parse_meta_accounts;
+    let (logins, passwords) =
+        parse_meta_accounts("# house bots\nbot-a  pw-a\n\nbot-b\tpw b\nbot-c\n").unwrap();
+    assert_eq!(logins, ["bot-a", "bot-b", "bot-c"]);
+    assert_eq!(passwords, ["pw-a", "pw b", ""]);
+    assert!(parse_meta_accounts("bot-a x\nbot-a y\n").is_err());
+
+    let dir = temp_empty_dir("accounts");
+    let file = dir.join("accounts.txt");
+    std::fs::write(&file, "bot-a pw-a\nbot-b pw-b\nbot-c\n").unwrap();
+    let args: Vec<String> = [
+        "--metaserver",
+        "meta.example",
+        "--meta-game-name",
+        "Open Match",
+        "--meta-accounts",
+        file.to_str().unwrap(),
+    ]
+    .iter()
+    .map(|x| x.to_string())
+    .collect();
+    let CliParseResult::Run(cfg) = parse_cli_args_with_env(&args, None, Some("shared")).unwrap()
+    else {
+        panic!("expected run");
+    };
+    assert_eq!(cfg.count, 3);
+    let meta = cfg.metaserver.as_ref().unwrap();
+    assert_eq!(meta.password_for("bot-a"), "pw-a");
+    assert_eq!(meta.password_for("bot-b"), "pw-b");
+    assert_eq!(meta.password_for("bot-c"), "shared");
+
+    let mut both = args.clone();
+    both.extend(["--meta-login".to_owned(), "bot-a".to_owned()]);
+    assert!(parse_cli_args_with_env(&both, None, None).is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }
