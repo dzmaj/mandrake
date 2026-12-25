@@ -12,7 +12,7 @@ use mandrake_net::endpoint::{Endpoint, Event, HostEvent, HostMode, HostOptions};
 use mandrake_net::game_description::{FLAG_CLOSED, FLAG_PASSWORD, GameDescription};
 use mandrake_net::game_kind::GameKind;
 use mandrake_net::lobby::{ChatTo, chat as lobby_chat, code};
-use mandrake_net::ours::{Ours, is_bot_record};
+use mandrake_net::ours::{Ours, is_any_bot_record, is_bot_record};
 use mandrake_net::player_data::{JoinRequest, PlayerData};
 use mandrake_rec::Recording;
 use mandrake_rec::writer::NewGameData;
@@ -1198,7 +1198,7 @@ impl Server {
                         id: i32::from(p.id),
                         team: p.data.team,
                         ready: autohost::counts_ready(self.config.kind, p.data.ready),
-                        bot: is_bot_record(&p.data),
+                        bot: is_any_bot_record(&p.data),
                     })
                     .collect();
                 for action in rule.poll(now, &seats, 0, cooperative) {

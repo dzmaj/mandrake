@@ -12,7 +12,7 @@ use crate::lobby::{
 };
 use crate::midgame::{self, Catchup, Midgame};
 use crate::netsave::{Progress, SavedGame};
-use crate::ours::{CLIENT_MARK, Ours, SERVER_MARK};
+use crate::ours::{Ours, SERVER_MARK};
 use crate::player_data::{JoinRequest, PlayerData};
 use crate::server::Server;
 use crate::tfl::TflWireMode;
@@ -529,7 +529,7 @@ impl Host {
             && self
                 .topology
                 .player(id)
-                .is_some_and(|p| p.data.field_22 != CLIENT_MARK)
+                .is_some_and(|p| !crate::ours::is_mandrake_joiner_record(&p.data))
     }
 
     pub fn server_hidden_from(&self, id: u8) -> bool {

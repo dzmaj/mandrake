@@ -10,6 +10,26 @@ pub fn is_bot_record(p: &crate::player_data::PlayerData) -> bool {
     p.field_22 == BOT_MARK
 }
 
+/// The mark a bot that joins over the network (`mandrake-bot`) puts in its own player record. It
+/// isn't `BOT_MARK`, which says the host runs that bot itself; a host tells this one apart so as
+/// not to count it as a person (for starting, and in what it reports to a controller), while
+/// treating it in every other way as a joined player.
+pub const REMOTE_BOT_MARK: [u8; 6] = *b"m2rb\x00\x01";
+
+pub fn is_remote_bot_record(p: &crate::player_data::PlayerData) -> bool {
+    p.field_22 == REMOTE_BOT_MARK
+}
+
+/// A bot of either kind: the host's own, or one that joined over the network.
+pub fn is_any_bot_record(p: &crate::player_data::PlayerData) -> bool {
+    is_bot_record(p) || is_remote_bot_record(p)
+}
+
+/// A record a Mandrake program joined with: a client, or a network bot.
+pub fn is_mandrake_joiner_record(p: &crate::player_data::PlayerData) -> bool {
+    p.field_22 == CLIENT_MARK || p.field_22 == REMOTE_BOT_MARK
+}
+
 pub mod kind {
     pub const HELLO: u16 = 0x40;
     pub const OWNER: u16 = 0x41;

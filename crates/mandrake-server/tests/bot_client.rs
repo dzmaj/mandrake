@@ -11,7 +11,7 @@ use mandrake_net::game_description::{FLAG_PASSWORD, GameDescription, PluginList}
 use mandrake_net::game_kind::GameKind;
 use mandrake_net::metaserver::client::{LoginConfig, MetaserverClient, MetaserverEvent};
 use mandrake_net::metaserver::wire::{MetaserverGameBlob, MetaserverPlayerData};
-use mandrake_net::ours::{Ours, SERVER_MARK, is_bot_record};
+use mandrake_net::ours::{Ours, REMOTE_BOT_MARK, SERVER_MARK, is_bot_record, is_remote_bot_record};
 use mandrake_net::player_data::{
     JoinRequest, M3_BUILD_NUMBER, M3_PLAYER_VERSION, NONE, PlayerData, TFL_PLAYER_VERSION,
 };
@@ -482,6 +482,26 @@ fn metaserver_join_no_greeting_connects_and_readies() {
         })
     });
     assert!(ready, "bot should join no-greeting host with user_id 9001");
+
+    // It marks itself a network bot: a host counts it as a bot, not a person, and says so to a
+    // controller (bagrada's game manager), while it stays an ordinary joined player.
+    {
+        let h = host.as_host().unwrap();
+        let bot = h.topology().joined().find(|p| p.id != 0).unwrap();
+        assert_eq!(bot.data.field_22, REMOTE_BOT_MARK);
+        assert!(is_remote_bot_record(&bot.data) && !is_bot_record(&bot.data));
+        assert!(!h.is_bot(bot.id as u8), "not one of the host's own bots");
+        let state = mandrake_server::control::state(h, "lobby", 0, false);
+        let seat = state["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == bot.id)
+            .expect("the bot in the controller's state");
+        assert_eq!(seat["bot"], true);
+        assert_eq!(seat["remote_bot"], true);
+        assert_eq!(seat["user_id"], 9001);
+    }
 
     let bot_id = host
         .as_host()

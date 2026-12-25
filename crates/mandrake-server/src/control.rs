@@ -13,6 +13,7 @@ use mandrake_net::endpoint::Host;
 use mandrake_net::game_description::{
     GAME_NAME_MAX, GameDescription, MAX_PLAYERS, MAX_PLUGINS, Plugin, PluginList,
 };
+use mandrake_net::ours::is_remote_bot_record;
 use mandrake_net::player_data::until_nul;
 use mandrake_tag::mesh_links::CampaignTags;
 use serde::Deserialize;
@@ -382,7 +383,8 @@ pub fn state(host: &Host, phase: &str, games: u32, password: bool) -> Value {
                 "team_name": mac_roman::decode(until_nul(&p.data.appearance.team_name)),
                 "team": p.data.team,
                 "ready": p.data.ready != 0,
-                "bot": host.topology().is_bot(p.id as u8),
+                "bot": host.topology().is_bot(p.id as u8) || is_remote_bot_record(&p.data),
+                "remote_bot": is_remote_bot_record(&p.data),
                 "user_id": if p.data.metaserver != 0 { p.data.metaserver_id.max(0) } else { 0 },
             })
         })
