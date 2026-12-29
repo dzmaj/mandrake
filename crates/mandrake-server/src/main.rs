@@ -11,7 +11,7 @@ use mandrake_server::game::Server;
 use mandrake_server::rooms::{RoomManager, ServerRoomBackend, run_control_server};
 use tracing::{info, warn};
 
-const USAGE: &str = "usage:\n  mandrake-server [CONFIG.toml] [--games N] [--lobby-timeout SECONDS] [--bot-params PATH] [--bot-policy PATH]\n  mandrake-server --film-stats FILM.m2rec --data-dir DIR [--plugins-dir DIR] [--out JSON]";
+const USAGE: &str = "usage:\n  mandrake-server [CONFIG.toml] [--games N] [--lobby-timeout SECONDS] [--bot-params PATH] [--bot-policy PATH]\n  mandrake-server --film-stats FILM.m2rec --data-dir DIR [--plugins-dir DIR] [--out JSON]\n  mandrake-server --map-details OUT_DIR --data-dir DIR";
 
 fn main() -> anyhow::Result<()> {
     let mut config: Option<PathBuf> = None;
@@ -20,6 +20,7 @@ fn main() -> anyhow::Result<()> {
     let mut bot_params: Option<PathBuf> = None;
     let mut bot_policy: Option<PathBuf> = None;
     let mut film_stats: Option<PathBuf> = None;
+    let mut map_details: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
     let mut plugins_dir: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
@@ -57,6 +58,12 @@ fn main() -> anyhow::Result<()> {
                     .ok_or_else(|| anyhow!("--film-stats FILM.m2rec\n{USAGE}"))?;
                 film_stats = Some(PathBuf::from(raw));
             }
+            "--map-details" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| anyhow!("--map-details OUT_DIR\n{USAGE}"))?;
+                map_details = Some(PathBuf::from(raw));
+            }
             "--data-dir" => {
                 let raw = args
                     .next()
@@ -80,6 +87,21 @@ fn main() -> anyhow::Result<()> {
             _ if config.is_none() && !a.starts_with('-') => config = Some(PathBuf::from(a)),
             _ => bail!("{a}?\n{USAGE}"),
         }
+    }
+
+    if let Some(out) = map_details {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+            )
+            .init();
+        let data_dir =
+            data_dir.ok_or_else(|| anyhow!("--map-details requires --data-dir DIR\n{USAGE}"))?;
+        let n = mandrake_server::map_details::write_all(&data_dir, &out)?;
+        eprintln!("map details: {n} maps in {}", out.display());
+        return Ok(());
     }
 
     if let Some(film_path) = film_stats {

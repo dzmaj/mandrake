@@ -236,16 +236,23 @@ impl Simulation {
     }
 
     pub fn unit_trading(&mut self) -> Option<Vec<TradeRow>> {
-        let w = &mut self.engine;
+        let w = &self.engine;
         let team = w.local_team();
         let captain = usize::try_from(team)
             .ok()
             .and_then(|t| w.players.teams.get(t))
             .map(|t| t.player);
-        if w.game_options & mandrake_common::game_options::UNIT_TRADING == 0
-            || w.game.state != 0
-            || captain != Some(w.local_player)
-        {
+        if w.game.state != 0 || captain != Some(w.local_player) {
+            return None;
+        }
+        self.team_unit_trading(team)
+    }
+
+    /// What a team may trade before the game starts, as its captain's trade dialog offers it, whoever
+    /// the local player is. None if the game has no unit trading or the team nothing to trade.
+    pub fn team_unit_trading(&mut self, team: i16) -> Option<Vec<TradeRow>> {
+        let w = &mut self.engine;
+        if w.game_options & mandrake_common::game_options::UNIT_TRADING == 0 {
             return None;
         }
         let rows = w.placement_rows(team)?;

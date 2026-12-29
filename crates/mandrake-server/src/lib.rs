@@ -8,6 +8,7 @@ pub mod game;
 pub mod http;
 pub mod lobby;
 pub mod m3_game;
+pub mod map_details;
 mod match_loop;
 pub mod metaserver;
 pub mod metaserver_host;

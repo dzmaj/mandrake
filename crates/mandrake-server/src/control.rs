@@ -166,6 +166,8 @@ pub struct GameChange {
     pub deathmatch: Option<bool>,
     pub tfl: Option<bool>,
     pub anti_clump: Option<bool>,
+    /// A co-op game shows its prologue and epilogue.
+    pub narration: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -176,7 +178,7 @@ pub struct PluginChoice {
     pub checksum: Option<u32>,
 }
 
-const OPTION_BITS: [(&str, u32); 9] = [
+const OPTION_BITS: [(&str, u32); 10] = [
     ("teams", game_options::TEAMS),
     ("alliances", game_options::ALLIANCES),
     ("unit_trading", game_options::UNIT_TRADING),
@@ -186,6 +188,7 @@ const OPTION_BITS: [(&str, u32); 9] = [
     ("deathmatch", game_options::DEATHMATCH),
     ("tfl", game_options::TFL),
     ("anti_clump", game_options::ANTI_CLUMP),
+    ("narration", game_options::NARRATION),
 ];
 
 impl GameChange {
@@ -237,6 +240,10 @@ impl GameChange {
             p.time_limit = if s == 0 { NO_TIME_LIMIT } else { ticks(s)? };
         }
         if let Some(s) = self.planning_time {
+            // Myth's host dialog offers up to ten minutes.
+            if !(0..=600).contains(&s) {
+                return Err(format!("planning_time {s}: 0 to 600 seconds"));
+            }
             p.planning_time = ticks(s)?;
         }
         if let Some(v) = self.difficulty {
@@ -261,6 +268,7 @@ impl GameChange {
             self.deathmatch,
             self.tfl,
             self.anti_clump,
+            self.narration,
         ];
         for ((_, bit), on) in OPTION_BITS.iter().zip(wanted) {
             match on {
@@ -308,7 +316,8 @@ fn installed_plugin(game_dir: &Path, choice: &PluginChoice) -> Result<Plugin, St
     })
 }
 
-/// Every network map in the game folder, with what a [`GameChange`] needs to choose it.
+/// Every network map in the game folder, with what a [`GameChange`] needs to choose it. Campaign
+/// levels, which network games play cooperatively, come last, with `"cooperative": true`.
 pub fn maps(game_dir: &Path) -> Value {
     let tags = CampaignTags::open(game_dir);
     let catalog = mandrake_session::catalog::Catalog::from_tags(&tags);
@@ -321,29 +330,48 @@ pub fn maps(game_dir: &Path) -> Value {
             url: Vec::new(),
         })
         .collect();
-    let sets = mandrake_session::net::net_mapsets(
+    let versus = mandrake_session::net::net_mapsets(
         &catalog.net_mapsets,
         &installed,
         mandrake_session::catalog::ENTRY_NET_MASK,
         &catalog.net_max_teams,
     );
+    let cooperative = mandrake_session::net::net_mapsets(
+        &catalog.campaigns,
+        &installed,
+        mandrake_session::rules::ENTRY_SOLO,
+        &catalog.net_max_teams,
+    );
     let mut out = Vec::new();
-    for set in &sets {
-        for map in &set.maps {
-            let plugins = if map.plugins.is_empty() {
-                &set.plugins
-            } else {
-                &map.plugins
-            };
-            let types = mandrake_session::net::game_type_mask(map.flags);
-            out.push(json!({
-                "map": mac_roman::decode(&map.mesh.0),
-                "name": mac_roman::decode(until_nul(&map.name.0)),
-                "mapset": mac_roman::decode(until_nul(&set.name.0)),
-                "game_types": (0..16).filter(|t| types & (1 << t) != 0).collect::<Vec<u32>>(),
-                "max_teams": map.max_teams,
-                "plugins": plugins.iter().map(plugin_json).collect::<Vec<_>>(),
-            }));
+    for (sets, coop) in [(&versus, false), (&cooperative, true)] {
+        for set in sets {
+            for map in &set.maps {
+                let plugins = if map.plugins.is_empty() {
+                    &set.plugins
+                } else {
+                    &map.plugins
+                };
+                let types = if coop {
+                    Vec::new()
+                } else {
+                    let mask = mandrake_session::net::game_type_mask(map.flags);
+                    (0..16)
+                        .filter(|t| mask & (1 << t) != 0)
+                        .collect::<Vec<u32>>()
+                };
+                let mut entry = json!({
+                    "map": mac_roman::decode(&map.mesh.0),
+                    "name": mac_roman::decode(until_nul(&map.name.0)),
+                    "mapset": mac_roman::decode(until_nul(&set.name.0)),
+                    "game_types": types,
+                    "max_teams": map.max_teams,
+                    "plugins": plugins.iter().map(plugin_json).collect::<Vec<_>>(),
+                });
+                if coop {
+                    entry["cooperative"] = json!(true);
+                }
+                out.push(entry);
+            }
         }
     }
     Value::Array(out)
@@ -730,10 +758,12 @@ mod tests {
         assert_eq!(d.parameters.difficulty, before.parameters.difficulty);
         assert_eq!(d.game_name, before.game_name);
         assert_eq!(d.plugins, before.plugins, "only the gameplay version");
-        let d = change(r#"{"time_limit":0}"#)
+        let d = change(r#"{"time_limit":0,"planning_time":45,"narration":true}"#)
             .apply(&d, Path::new("."))
             .unwrap();
         assert_eq!(d.parameters.time_limit, NO_TIME_LIMIT);
+        assert_eq!(d.parameters.planning_time, 45 * 30);
+        assert_ne!(d.parameters.options & game_options::NARRATION, 0);
         assert_eq!(&d.parameters.mesh, b"52ro");
     }
 
@@ -746,6 +776,7 @@ mod tests {
             r#"{"game_type":16}"#,
             r#"{"time_limit":-5}"#,
             r#"{"time_limit":2000000000}"#,
+            r#"{"planning_time":601}"#,
             r#"{"max_players":17}"#,
             r#"{"difficulty":5}"#,
             r#"{"plugins":[{"name":"not here"}]}"#,

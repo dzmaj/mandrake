@@ -39,6 +39,7 @@ mandrake-net.workspace = true
 mandrake-session.workspace = true
 mandrake-bot.workspace = true
 mandrake-host.workspace = true
+png = "0.18"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
