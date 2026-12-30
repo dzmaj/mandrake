@@ -119,12 +119,12 @@ impl Server {
             if trades_due && net.core.started && sim.current_tick > 0 {
                 trades_due = false;
                 if sim.trading_time() {
-                    net.start_trades(&sim, &self.trades);
+                    net.start_trades(&mut sim, &self.trades);
                 }
                 self.trades.asked.clear();
             }
             for player in std::mem::take(&mut net.autotrades) {
-                net.autotrade(&sim, player);
+                net.autotrade(&mut sim, player, &self.trades.templates);
             }
             if let Some(kind) = net.force_end.take() {
                 net.owner_force_end(&mut sim, owner, kind, stop.why.is_some());
@@ -143,8 +143,9 @@ impl Server {
                             text, player: None, ..
                         } => net.say(text),
                         Command::Boot { player } => net.boot(*player),
-                        Command::Trades { auto } => {
+                        Command::Trades { auto, templates } => {
                             self.trades.auto = *auto;
+                            self.trades.templates = templates.clone();
                             Ok(serde_json::Value::Null)
                         }
                         Command::End => net
@@ -531,7 +532,7 @@ impl Net {
 
     /// Makes the trades due as planning begins: for captains who asked in the lobby, and with `auto`
     /// for every team a person captains. Only that it happened is said, not what was traded.
-    fn start_trades(&mut self, sim: &Simulation, trades: &crate::trades::Trades) {
+    fn start_trades(&mut self, sim: &mut Simulation, trades: &crate::trades::Trades) {
         let host = self.host();
         let is_bot = |id: u8| {
             host.is_bot(id)
@@ -541,11 +542,15 @@ impl Net {
                     .is_some_and(|p| mandrake_net::ours::is_any_bot_record(&p.data))
         };
         let due = trades.due(sim, is_bot);
-        let mut made = 0;
+        let (mut made, mut standard) = (0, 0);
         for player in due {
-            match crate::trades::autotrade(sim, player) {
-                Ok((team, counts)) => {
-                    info!("game: automatic trade for team {team}, captain {player}: {counts:?}");
+            match crate::trades::autotrade(sim, player, &trades.templates) {
+                Ok((team, counts, from_template)) => {
+                    info!(
+                        "game: automatic trade for team {team}, captain {player}: {counts:?}{}",
+                        if from_template { " (template)" } else { "" }
+                    );
+                    standard += usize::from(from_template);
                     let now_ms = self.core.now_ms();
                     self.host().send_as(
                         player,
@@ -559,18 +564,24 @@ impl Net {
             }
         }
         if made > 0 {
-            let _ = self.say(if made == 1 {
-                "Automatic trade made for a team."
-            } else {
-                "Automatic trades made."
+            let _ = self.say(match (made, standard) {
+                (1, 1) => "Standard trade made for a team.",
+                (1, _) => "Automatic trade made for a team.",
+                (_, 0) => "Automatic trades made.",
+                _ => "Automatic trades made, standard ones where the map has them.",
             });
         }
     }
 
     /// Makes a team's trade when its captain asks, sent as the captain.
-    fn autotrade(&mut self, sim: &Simulation, player: u8) {
-        match crate::trades::autotrade(sim, player) {
-            Ok((team, counts)) => {
+    fn autotrade(
+        &mut self,
+        sim: &mut Simulation,
+        player: u8,
+        templates: &[crate::trades::Template],
+    ) {
+        match crate::trades::autotrade(sim, player, templates) {
+            Ok((team, counts, from_template)) => {
                 info!(
                     "game: player {player} asked for an automatic trade for team {team}: {counts:?}"
                 );
@@ -581,7 +592,11 @@ impl Net {
                     crate::trades::unit_adjustment_payload(&counts),
                     now_ms,
                 );
-                let _ = self.say("Automatic trade made for a team.");
+                let _ = self.say(if from_template {
+                    "Standard trade made for a team."
+                } else {
+                    "Automatic trade made for a team."
+                });
             }
             Err(why) => {
                 info!("game: player {player}'s automatic trade: {why}");

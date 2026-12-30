@@ -61,8 +61,9 @@ impl Server {
                         }
                     }
                 }
-                Command::Trades { auto } => {
+                Command::Trades { auto, templates } => {
                     self.trades.auto = *auto;
+                    self.trades.templates = templates.clone();
                     Ok(serde_json::Value::Null)
                 }
                 Command::Bots { player, arg } if !*started => {

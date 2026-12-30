@@ -4,8 +4,11 @@
 
 use mandrake_bot::{
     BotDifficulty, BotRng, BotWorldView, Myth2WorldView, RoleCache, plan_unit_trade,
+    verify_trade_invariants,
 };
 use mandrake_sim::Simulation;
+use mandrake_sim::net_game::TradeRow;
+use serde::Deserialize;
 use std::collections::BTreeSet;
 
 /// What a captain who asks in the lobby is told.
@@ -19,6 +22,66 @@ pub struct Trades {
     pub auto: bool,
     /// Network ids of players who asked with `/autotrade` in the lobby, for this game.
     pub asked: BTreeSet<u8>,
+    /// Trades to make in place of the bots' plan, for teams whose army they fit, the first that
+    /// fits winning.
+    pub templates: Vec<Template>,
+}
+
+/// A trade for one army, such as the one most teams make on a map.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Template {
+    /// The army it is for: [`army`] of the team's trade rows.
+    pub army: String,
+    /// One count per trade row.
+    pub counts: Vec<i16>,
+    /// The fewest players a team needs for this trade to be its own (large team games trade
+    /// differently).
+    #[serde(default)]
+    pub min_size: usize,
+}
+
+/// A team's army, as the website's trade templates name it: for each trade row in order, its unit
+/// tag, count, minimum, maximum and whether it is tradable (1 or 0), `:` between them and `,`
+/// between rows.
+pub fn army(rows: &[TradeRow]) -> String {
+    rows.iter()
+        .map(|r| {
+            format!(
+                "{}:{}:{}:{}:{}",
+                r.unit,
+                r.placed,
+                r.minimum,
+                r.maximum,
+                u8::from(r.adjustable)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The template trade for a team of `size` players with these rows: the first that fits its army
+/// and size, and that the trade dialog would allow.
+fn template_counts(
+    templates: &[Template],
+    rows: &[TradeRow],
+    size: usize,
+    view: &mandrake_bot::UnitTradingView,
+) -> Option<Vec<i16>> {
+    if templates.is_empty() {
+        return None;
+    }
+    let army = army(rows);
+    let spent: i64 = view
+        .rows
+        .iter()
+        .map(|r| i64::from(r.initial_count.max(0)) * i64::from(r.cost.max(0)))
+        .sum();
+    let budget = spent + i64::from(view.available_points.max(0));
+    templates
+        .iter()
+        .filter(|t| t.army == army && size >= t.min_size)
+        .find(|t| verify_trade_invariants(view, &t.counts, budget))
+        .map(|t| t.counts.clone())
 }
 
 impl Trades {
@@ -48,9 +111,14 @@ pub fn asks_autotrade(text: &[u8]) -> bool {
     )
 }
 
-/// The trade the server makes for the team of `player` (a network id) when its captain asks: as the server's own bots
-/// trade, for now. The error is what to tell them.
-pub fn autotrade(sim: &Simulation, player: u8) -> Result<(i16, Vec<i16>), String> {
+/// The trade the server makes for the team of `player` (a network id) when its captain asks: a
+/// template that fits the team's army, or else as the server's own bots trade. Also whether it was
+/// a template. The error is what to tell them.
+pub fn autotrade(
+    sim: &mut Simulation,
+    player: u8,
+    templates: &[Template],
+) -> Result<(i16, Vec<i16>, bool), String> {
     if !sim.trading_time() {
         return Err("Trades are made during planning time.".into());
     }
@@ -71,6 +139,21 @@ pub fn autotrade(sim: &Simulation, player: u8) -> Result<(i16, Vec<i16>), String
     if view.already_applied {
         return Err("Your team has traded already.".into());
     }
+    let size = sim
+        .engine
+        .players
+        .players
+        .iter()
+        .filter(|p| i16::from(p.team) == team)
+        .count();
+    // Only the captain's own game builds the trade dialog's rows, so building them changes nothing
+    // that has to stay in sync.
+    if let Some(rows) = sim.team_unit_trading(team)
+        && let Some(counts) = template_counts(templates, &rows, size, &view)
+    {
+        return Ok((team, counts, true));
+    }
+    let world = Myth2WorldView::new(sim);
     let mut rng = BotRng::new(sim.current_tick, player);
     let counts = plan_unit_trade(
         &world,
@@ -80,7 +163,7 @@ pub fn autotrade(sim: &Simulation, player: u8) -> Result<(i16, Vec<i16>), String
         &mut rng,
     )
     .ok_or("There's no trade to make.")?;
-    Ok((team, counts))
+    Ok((team, counts, false))
 }
 
 /// A `UNIT_ADJUSTMENT` payload: two zero bytes, the count, and a count for each trade row.
@@ -141,17 +224,20 @@ mod tests {
             },
         ];
         assert_eq!(
-            autotrade(&sim, 1),
+            autotrade(&mut sim, 1, &[]),
             Err("Only the team's captain can trade.".into())
         );
         assert_eq!(
-            autotrade(&sim, 2),
+            autotrade(&mut sim, 2, &[]),
             Err("This game has no unit trading.".into())
         );
-        assert_eq!(autotrade(&sim, 9), Err("You aren't on a team.".into()));
+        assert_eq!(
+            autotrade(&mut sim, 9, &[]),
+            Err("You aren't on a team.".into())
+        );
         sim.engine.game.state = 1;
         assert_eq!(
-            autotrade(&sim, 3),
+            autotrade(&mut sim, 3, &[]),
             Err("Trades are made during planning time.".into())
         );
     }
@@ -184,6 +270,7 @@ mod tests {
         let asked = Trades {
             auto: false,
             asked: [4, 7, 6].into(),
+            ..Trades::default()
         };
         assert_eq!(
             asked.due(&sim, is_bot),
@@ -192,14 +279,82 @@ mod tests {
         );
         let auto = Trades {
             auto: true,
-            asked: BTreeSet::new(),
+            ..Trades::default()
         };
         assert_eq!(auto.due(&sim, is_bot), vec![4]);
         let bot_asked = Trades {
             auto: true,
             asked: [5].into(),
+            ..Trades::default()
         };
         assert_eq!(bot_asked.due(&sim, is_bot), vec![4, 5]);
+    }
+
+    fn row(unit: &[u8; 4], placed: i16, maximum: i16, cost: i16) -> TradeRow {
+        TradeRow {
+            adjustable: true,
+            unit: mandrake_common::FourCC(*unit),
+            placed,
+            minimum: 0,
+            maximum,
+            cost,
+        }
+    }
+
+    fn view(rows: &[TradeRow]) -> mandrake_bot::UnitTradingView {
+        mandrake_bot::UnitTradingView {
+            available_points: 0,
+            rows: rows
+                .iter()
+                .map(|r| mandrake_bot::UnitTradeRowView {
+                    monster_def_index: 0,
+                    cost: i32::from(r.cost),
+                    initial_count: r.placed,
+                    min_count: r.minimum,
+                    max_count: r.maximum,
+                    tradable: r.adjustable,
+                })
+                .collect(),
+            already_applied: false,
+        }
+    }
+
+    #[test]
+    fn the_army_is_named_as_the_website_names_it() {
+        let rows = [row(b"dwar", 2, 4, 6), row(b"wam1", 8, 16, 2)];
+        assert_eq!(army(&rows), "dwar:2:0:4:1,wam1:8:0:16:1");
+    }
+
+    /// The first template for the army that the team is large enough for, and that keeps to the
+    /// rows' limits and the budget (2 dwarves and 8 warriors: 28 points).
+    #[test]
+    fn a_template_must_fit_the_army_the_team_and_the_budget() {
+        let rows = [row(b"dwar", 2, 4, 6), row(b"wam1", 8, 16, 2)];
+        let t = |army: &str, counts: Vec<i16>, min_size| Template {
+            army: army.into(),
+            counts,
+            min_size,
+        };
+        let ours = "dwar:2:0:4:1,wam1:8:0:16:1";
+        let templates = [
+            t("dwar:2:0:4:1", vec![3], 0),
+            t(ours, vec![4, 2], 3),
+            t(ours, vec![5, 0], 0),
+            t(ours, vec![3, 6], 0),
+            t(ours, vec![1, 11], 0),
+        ];
+        let v = view(&rows);
+        assert_eq!(
+            template_counts(&templates, &rows, 3, &v),
+            Some(vec![4, 2]),
+            "large teams get theirs"
+        );
+        assert_eq!(
+            template_counts(&templates, &rows, 1, &v),
+            Some(vec![1, 11]),
+            "5 dwarves is past the row's most, 3 and 6 over budget"
+        );
+        assert_eq!(template_counts(&[], &rows, 1, &v), None);
     }
 
     #[test]
