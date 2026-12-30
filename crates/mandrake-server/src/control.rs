@@ -61,12 +61,17 @@ pub enum Command {
     /// Unit trades the server makes for team captains when a game starts: with `auto`, for every
     /// team a person captains, planned as the server's bots plan theirs. Captains can also ask with
     /// `/autotrade`, in the lobby or in planning time. `templates` are trades to make in place of
-    /// the bots' plan, for teams whose army they fit (the website's templates mined from films);
+    /// the bots' plan, for teams whose army they fit (the website's templates mined from films), and
+    /// `splits` how such teams share units out, which the server then does for the captain;
     /// each command replaces the last one's.
     Trades {
         auto: bool,
         #[serde(default)]
         templates: Vec<crate::trades::Template>,
+        /// How teams with an army share units out, by team size: after the server makes a team's
+        /// trade, or when the game has no trading, the captain's units are handed out that way.
+        #[serde(default)]
+        splits: Vec<crate::detach::Split>,
     },
     /// A `.bot` command (`arg` is what follows it): a player's, which the controller allows, or
     /// without `player` the controller's own, such as `max` to fill the map's empty starts. With a
@@ -718,7 +723,8 @@ mod tests {
             c,
             Command::Trades {
                 auto: true,
-                templates: Vec::new()
+                templates: Vec::new(),
+                splits: Vec::new()
             }
         );
         assert!(serde_json::from_str::<Command>(r#"{"cmd":"trades"}"#).is_err());
@@ -734,9 +740,19 @@ mod tests {
                     army: "dwar:2:0:4:1".into(),
                     counts: vec![3],
                     min_size: 3
-                }]
+                }],
+                splits: Vec::new()
             }
         );
+        let c: Command = serde_json::from_str(
+            r#"{"cmd":"trades","auto":true,"splits":[{"army":"owned:Thrall=4","size":2,"roles":[{"Thrall":2.5},{"Thrall":1.5}]}]}"#,
+        )
+        .unwrap();
+        let Command::Trades { splits, .. } = c else {
+            panic!("{c:?}")
+        };
+        assert_eq!(splits.len(), 1);
+        assert_eq!((splits[0].size, splits[0].roles[1]["Thrall"]), (2, 1.5));
     }
 
     #[test]

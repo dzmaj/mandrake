@@ -101,6 +101,10 @@ impl Server {
         };
         // The trades captains asked for, and the controller's, are made on the first tick.
         let mut trades_due = true;
+        // Monster names, to share units out as the website's splits name them: read when first
+        // needed.
+        let mut unit_names: Option<std::collections::HashMap<mandrake_common::FourCC, String>> =
+            None;
         loop {
             let begun = Instant::now();
             if net.poll(&mut sim, owner) {
@@ -126,6 +130,27 @@ impl Server {
             for player in std::mem::take(&mut net.autotrades) {
                 net.autotrade(&mut sim, player, &self.trades.templates);
             }
+            if self.trades.splits.is_empty() {
+                net.detaches.clear();
+            } else if !net.detaches.is_empty() {
+                // A trade can bring monsters the map hadn't loaded: their names are read then.
+                let defs = &sim.engine.monster_definitions;
+                if unit_names
+                    .as_ref()
+                    .is_none_or(|n| defs.iter().any(|d| !n.contains_key(&d.tag)))
+                {
+                    unit_names = Some(
+                        crate::detach::unit_names(&self.game_dir, &plugin_names(&game), &sim)
+                            .unwrap_or_else(|e| {
+                                warn!("game: no unit names, so no units shared out: {e:#}");
+                                defs.iter().map(|d| (d.tag, d.tag.to_string())).collect()
+                            }),
+                    );
+                }
+                if let Some(names) = &unit_names {
+                    net.share_out(&mut sim, &self.trades.splits, names);
+                }
+            }
             if let Some(kind) = net.force_end.take() {
                 net.owner_force_end(&mut sim, owner, kind, stop.why.is_some());
             }
@@ -143,9 +168,14 @@ impl Server {
                             text, player: None, ..
                         } => net.say(text),
                         Command::Boot { player } => net.boot(*player),
-                        Command::Trades { auto, templates } => {
+                        Command::Trades {
+                            auto,
+                            templates,
+                            splits,
+                        } => {
                             self.trades.auto = *auto;
                             self.trades.templates = templates.clone();
+                            self.trades.splits = splits.clone();
                             Ok(serde_json::Value::Null)
                         }
                         Command::End => net
@@ -499,6 +529,33 @@ struct Net {
     said: Vec<(u8, Vec<u8>)>,
     /// Players who asked for an automatic trade, in any chat, whispers included.
     autotrades: Vec<u8>,
+    /// Teams whose units the server is to share out for their captain.
+    detaches: Vec<Detach>,
+}
+
+/// A team whose units the server is to share out for its captain, once the trade the server made
+/// has gone through (it makes the units anew).
+struct Detach {
+    /// The captain's network id.
+    captain: u8,
+    team: i16,
+    /// The team's army before the trade.
+    army: String,
+}
+
+/// The game's plugins, as its tag files are looked for (Myth III maps played in Myth II aren't).
+fn plugin_names(game: &NewGameData) -> Vec<String> {
+    let film = mandrake_net::client::film(game.clone(), &[], 0, b"Network Game");
+    mandrake_rec::Recording::from_bytes(&film)
+        .map(|rec| {
+            rec.header
+                .active_plugins
+                .iter()
+                .filter(|p| !mandrake_m3_in_m2::is_m3_virtual_url(&p.url))
+                .map(|p| p.name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl Net {
@@ -512,6 +569,7 @@ impl Net {
             force_end: None,
             said: Vec::new(),
             autotrades: Vec::new(),
+            detaches: Vec::new(),
         }
     }
 
@@ -533,31 +591,30 @@ impl Net {
     /// Makes the trades due as planning begins: for captains who asked in the lobby, and with `auto`
     /// for every team a person captains. Only that it happened is said, not what was traded.
     fn start_trades(&mut self, sim: &mut Simulation, trades: &crate::trades::Trades) {
-        let host = self.host();
-        let is_bot = |id: u8| {
-            host.is_bot(id)
-                || host
-                    .topology()
-                    .player(id)
-                    .is_some_and(|p| mandrake_net::ours::is_any_bot_record(&p.data))
-        };
-        let due = trades.due(sim, is_bot);
+        let due = self.due_captains(sim, trades);
         let (mut made, mut standard) = (0, 0);
         for player in due {
             match crate::trades::autotrade(sim, player, &trades.templates) {
-                Ok((team, counts, from_template)) => {
+                Ok(trade) => {
                     info!(
-                        "game: automatic trade for team {team}, captain {player}: {counts:?}{}",
-                        if from_template { " (template)" } else { "" }
+                        "game: automatic trade for team {}, captain {player}: {:?}{}",
+                        trade.team,
+                        trade.counts,
+                        if trade.template { " (template)" } else { "" }
                     );
-                    standard += usize::from(from_template);
+                    standard += usize::from(trade.template);
                     let now_ms = self.core.now_ms();
                     self.host().send_as(
                         player,
                         mandrake_rec::CommandType::UnitAdjustment.to_u8(),
-                        crate::trades::unit_adjustment_payload(&counts),
+                        crate::trades::unit_adjustment_payload(&trade.counts),
                         now_ms,
                     );
+                    self.detaches.push(Detach {
+                        captain: player,
+                        team: trade.team,
+                        army: trade.army,
+                    });
                     made += 1;
                 }
                 Err(why) => info!("game: no automatic trade for captain {player}: {why}"),
@@ -581,17 +638,24 @@ impl Net {
         templates: &[crate::trades::Template],
     ) {
         match crate::trades::autotrade(sim, player, templates) {
-            Ok((team, counts, from_template)) => {
+            Ok(trade) => {
                 info!(
-                    "game: player {player} asked for an automatic trade for team {team}: {counts:?}"
+                    "game: player {player} asked for an automatic trade for team {}: {:?}",
+                    trade.team, trade.counts
                 );
                 let now_ms = self.core.now_ms();
                 self.host().send_as(
                     player,
                     mandrake_rec::CommandType::UnitAdjustment.to_u8(),
-                    crate::trades::unit_adjustment_payload(&counts),
+                    crate::trades::unit_adjustment_payload(&trade.counts),
                     now_ms,
                 );
+                let from_template = trade.template;
+                self.detaches.push(Detach {
+                    captain: player,
+                    team: trade.team,
+                    army: trade.army,
+                });
                 let _ = self.say(if from_template {
                     "Standard trade made for a team."
                 } else {
@@ -602,6 +666,78 @@ impl Net {
                 info!("game: player {player}'s automatic trade: {why}");
                 let _ = self.say(&why);
             }
+        }
+    }
+
+    /// The captains the server trades for: those who asked, and with `auto` every person who
+    /// captains a team.
+    fn due_captains(&mut self, sim: &Simulation, trades: &crate::trades::Trades) -> Vec<u8> {
+        let host = self.host();
+        let is_bot = |id: u8| {
+            host.is_bot(id)
+                || host
+                    .topology()
+                    .player(id)
+                    .is_some_and(|p| mandrake_net::ours::is_any_bot_record(&p.data))
+        };
+        trades.due(sim, is_bot)
+    }
+
+    /// Shares out the units of teams the server traded for, once their trade has gone through (or
+    /// planning is over without it), as the captain's own detaches: as teams with the same army and
+    /// size shared them in recorded games. Teams with no such split keep their units.
+    fn share_out(
+        &mut self,
+        sim: &mut Simulation,
+        splits: &[crate::detach::Split],
+        names: &std::collections::HashMap<mandrake_common::FourCC, String>,
+    ) {
+        let mut shared = 0;
+        for d in std::mem::take(&mut self.detaches) {
+            let traded = usize::try_from(d.team)
+                .ok()
+                .and_then(|t| sim.engine.players.teams.get(t))
+                .is_some_and(|t| t.flags & 4 != 0);
+            if !traded && sim.trading_time() {
+                self.detaches.push(d);
+                continue;
+            }
+            let Some(team) = crate::detach::team(sim, d.team, names) else {
+                continue;
+            };
+            let army = d.army;
+            let Some(split) = crate::detach::split_for(splits, &army, team.size) else {
+                info!(
+                    "game: no unit split for team {} of {} players, army {army}",
+                    d.team, team.size
+                );
+                continue;
+            };
+            let plan = crate::detach::plan(split, &team);
+            let max = crate::detach::detach_max(sim);
+            for (target, ids) in &plan {
+                info!(
+                    "game: team {}'s captain {} gives player {target} units {ids:?}",
+                    d.team, d.captain
+                );
+                for payload in crate::detach::detach_payloads(*target, ids, max) {
+                    let now_ms = self.core.now_ms();
+                    self.host().send_as(
+                        d.captain,
+                        mandrake_rec::CommandType::Detach.to_u8(),
+                        payload,
+                        now_ms,
+                    );
+                }
+            }
+            shared += usize::from(!plan.is_empty());
+        }
+        if shared > 0 {
+            let _ = self.say(if shared == 1 {
+                "Units shared out to a team's players, as teams on this map share them."
+            } else {
+                "Units shared out to teams' players, as teams on this map share them."
+            });
         }
     }
 

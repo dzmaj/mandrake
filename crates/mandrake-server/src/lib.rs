@@ -3,6 +3,7 @@ pub use mandrake_bot as bot;
 pub use mandrake_bot::bot_client;
 pub mod config;
 pub mod control;
+pub mod detach;
 pub mod drivers;
 pub mod game;
 pub mod http;

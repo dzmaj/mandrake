@@ -16,7 +16,7 @@ pub const ASKED_IN_LOBBY: &str =
     "If you captain a team, its trade is made for you when the game starts.";
 
 /// Trades to make for captains when a game starts.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Trades {
     /// For every team a person captains (the controller's `trades` command).
     pub auto: bool,
@@ -25,6 +25,9 @@ pub struct Trades {
     /// Trades to make in place of the bots' plan, for teams whose army they fit, the first that
     /// fits winning.
     pub templates: Vec<Template>,
+    /// How teams share units out, for each army and team size: after a trade the server made, the
+    /// captain's units are handed out the same way.
+    pub splits: Vec<crate::detach::Split>,
 }
 
 /// A trade for one army, such as the one most teams make on a map.
@@ -114,11 +117,7 @@ pub fn asks_autotrade(text: &[u8]) -> bool {
 /// The trade the server makes for the team of `player` (a network id) when its captain asks: a
 /// template that fits the team's army, or else as the server's own bots trade. Also whether it was
 /// a template. The error is what to tell them.
-pub fn autotrade(
-    sim: &mut Simulation,
-    player: u8,
-    templates: &[Template],
-) -> Result<(i16, Vec<i16>, bool), String> {
+pub fn autotrade(sim: &mut Simulation, player: u8, templates: &[Template]) -> Result<Made, String> {
     if !sim.trading_time() {
         return Err("Trades are made during planning time.".into());
     }
@@ -148,10 +147,15 @@ pub fn autotrade(
         .count();
     // Only the captain's own game builds the trade dialog's rows, so building them changes nothing
     // that has to stay in sync.
-    if let Some(rows) = sim.team_unit_trading(team)
-        && let Some(counts) = template_counts(templates, &rows, size, &view)
-    {
-        return Ok((team, counts, true));
+    let rows = sim.team_unit_trading(team).unwrap_or_default();
+    let army = army(&rows);
+    if let Some(counts) = template_counts(templates, &rows, size, &view) {
+        return Ok(Made {
+            team,
+            counts,
+            template: true,
+            army,
+        });
     }
     let world = Myth2WorldView::new(sim);
     let mut rng = BotRng::new(sim.current_tick, player);
@@ -163,7 +167,24 @@ pub fn autotrade(
         &mut rng,
     )
     .ok_or("There's no trade to make.")?;
-    Ok((team, counts, false))
+    Ok(Made {
+        team,
+        counts,
+        template: false,
+        army,
+    })
+}
+
+/// A trade the server makes for a captain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    pub team: i16,
+    /// One count per trade row.
+    pub counts: Vec<i16>,
+    /// Whether it is a template, not the bots' plan.
+    pub template: bool,
+    /// The team's army before the trade, as [`army`] names it.
+    pub army: String,
 }
 
 /// A `UNIT_ADJUSTMENT` payload: two zero bytes, the count, and a count for each trade row.
